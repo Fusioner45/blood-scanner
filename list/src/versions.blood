@@ -1,0 +1,125 @@
+/// Release discovery reads Git's public refs. It never checks out a project.
+namespace blood_scanner_list
+
+priv struct Release {
+    tag: str,
+    version: str,
+    package_name: str,
+    numbers: Vec<str>,
+    commit: str,
+}
+
+priv fn triplet(s: str, mut numbers: Vec<str>) -> bool {
+    let start = numbers.len()
+    for field in s.split(".") {
+        if field.is_empty() || (field.len() > 1 && field.starts_with("0")) { return false }
+        for i in 0..field.len() { if !std.text.is_ascii_digit(field.byte(i)) { return false } }
+        numbers.push(field.clone())
+    }
+    numbers.len() == start + 3
+}
+
+priv fn release_tag(tag: str, commit: str, names: Set<str>) -> Option<Release> {
+    if tag.is_empty() || tag.len() > 200 { return .None }
+    let name = ""
+    let version = tag.clone()
+    if (try tag.rfind("-v")) is .Ok(i) {
+        name = tag[..i].clone()
+        if !is_repo_word(name) || !names.contains(name) { return .None }
+        version = tag[i + 2..].clone()
+    } else if tag.starts_with("v") { version = tag[1..].clone() }
+    if version.len() > 128 { return .None }
+    let numbers: Vec<str> = []
+    if (try version.find("-blood")) is .Ok(i) {
+        if !triplet(version[..i].clone(), mut numbers) || !triplet(version[i + 6..].clone(), mut numbers) { return .None }
+    } else if !triplet(version, mut numbers) { return .None }
+    .Some(Release { tag: tag.clone(), version, package_name: name, numbers, commit: commit.clone() })
+}
+
+/// Compare decimal components without a machine integer limit.
+priv fn newer(a: Release, b: Release) -> bool {
+    for i in 0..a.numbers.len() {
+        if i == b.numbers.len() { return false }
+        let (x, y) = (a.numbers[i].clone(), b.numbers[i].clone())
+        if x.len() != y.len() { return x.len() > y.len() }
+        if x != y { return x > y }
+    }
+    if a.numbers.len() != b.numbers.len() { return true }
+    a.tag < b.tag
+}
+
+priv fn pending_versions(refs: str, names: Set<str>, done: Set<str>) -> Vec<Json> {
+    // Annotated tags have a second ref with the commit behind the tag object.
+    let peeled: Map<str, str> = Map.new()
+    for line in refs.split("\n") {
+        if (try line.split_once("\trefs/tags/")) is .Ok(pair) {
+            if pair.after.ends_with("^{}") && pair.before.len() == 40 && is_commit(pair.before) {
+                peeled.insert(pair.after[..pair.after.len() - 3].clone(), pair.before.clone())
+            }
+        }
+    }
+    let top: Vec<Release> = []
+    for line in refs.split("\n") {
+        let .Ok(pair) = try line.split_once("\trefs/tags/") else { continue }
+        if pair.before.len() != 40 || pair.after.ends_with("^{}") { continue }
+        let tag = pair.after.clone()
+        let commit = peeled.get_cloned(tag) ?? pair.before.clone()
+        if !is_commit(commit) || done.contains("$tag:$commit") { continue }
+        let .Some(release) = release_tag(tag, commit, names) else { continue }
+        top.push(release)
+        let i = top.len() - 1
+        while i > 0 && newer(top[i], top[i - 1]) {
+            top.swap(i, i - 1)
+            i = i - 1
+        }
+        if top.len() > 10 { let _old = try top.pop() }
+    }
+    let rows: Vec<Json> = []
+    for item in top {
+        rows.push(Json.Object([("tag", text(item.tag)), ("version", text(item.version)),
+            ("package", text(item.package_name)), ("commit", text(item.commit))]))
+    }
+    rows
+}
+
+pub fn versions_list(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--index", "--output-json", "--state", "--rules"], [])?
+    let output = opts.value("--output-json") ?? ""
+    let rules = opts.value("--rules") ?? TOOL_VERSION
+    if output.is_empty() || rules.is_empty() || !opts.operands.is_empty() { fail Usage { why: "versions list needs --output-json and a nonempty rules ID" } }
+    let state: Vec<std.json.Value> = []
+    if opts.value("--state") is .Some(file) {
+        let json = try { std.json.Value.parse(read_file(file)?)? } catch { _ => fail Unread { why: "cannot read version state" } }
+        let .Some(rows) = items_of(json) else { fail Unread { why: "expected a list of packages and completed tags" } }
+        state = rows.clone()
+    }
+    let projects: Vec<Json> = []
+    let status = 0u8
+    for target in index_targets(read_file(opts.value("--index") ?? "blood.json")?)? {
+        let repo = "${target.owner}/${target.repo}"
+        let names: Set<str> = Set.new()
+        let done: Set<str> = Set.new()
+        for row in state {
+            if (text_at(row, "repository") ?? "").lower() != repo.lower() { continue }
+            if text_at(row, "name") is .Some(name) { names.insert(name.clone()) }
+            if text_at(row, "rules") == .Some(rules.clone()) {
+                let tag = text_at(row, "tag") ?? ""
+                let sha = text_at(row, "commit") ?? ""
+                done.insert("$tag:$sha")
+            }
+        }
+        let result = alone("git", ["ls-remote", "--tags", "--", "https://github.com/$repo.git"], CLONE_LIMIT_NS, [0])
+        let versions: Vec<Json> = []
+        let ok = false
+        if result is .Some(refs) {
+            versions = pending_versions(refs, names, done)
+            ok = true
+        } else {
+            status = 1
+            say_error("could not list tags for $repo")
+        }
+        projects.push(Json.Object([("repository", text(repo)), ("read", Json.Bool(ok)), ("versions", Json.List(versions))]))
+    }
+    write_report(output, render(Json.Object([("schema", text("blood-release-plan.v1")), ("rules", text(rules)), ("projects", Json.List(projects))])))?
+    status
+}
