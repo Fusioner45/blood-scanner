@@ -4,7 +4,7 @@ namespace blood_scanner
 
 /// The compiler versions `OFFICIAL_PACKAGES` holds for, oldest first. It was measured with the last.
 /// An older one stays while every package it had still needs the same.
-pub const OFFICIAL_TOOLCHAINS: str = "0.0.22 0.0.23"
+pub const OFFICIAL_TOOLCHAINS: str = "0.0.22 0.0.23 0.0.25"
 
 /// `name|powers|native`, one package per line.
 const OFFICIAL_PACKAGES: str = r"
