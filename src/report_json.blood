@@ -85,7 +85,7 @@ pub fn Report.body(r: Report) -> Vec<JsonField> {
             rules.push(.Object([
                 entry("id", .Text(t.id.clone())), entry("title", .Text(t.title.clone())), entry("dimension", .Text(t.dimension.id())),
                 entry("severity", .Text(t.severity.label())), entry("points", .Int(t.points)),
-                entry("outcome", .Text(res.outcome.label())), entry("reason", .Text(res.why.clone())),
+                entry("outcome", .Text(res.outcome.label())), entry("reason", .Text(r.rule_reason(res))),
             ]))
         }
     }

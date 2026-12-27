@@ -1,0 +1,103 @@
+namespace blood_scanner.resource
+
+pub struct PackageEntry {
+    pub path: str,
+    pub tag: str,
+    pub access: Vec<(str, str)>,
+}
+
+pub fn newer(document: std.json.Value) -> bool {
+    let .Some(version) = Version.parse(spec_version(document) ?? "") else { return false }
+    let .Some(latest) = Version.parse("1.2.0") else { return false }
+    version.order(latest) is .Greater
+}
+
+/// Version 1.2 inherits the 1.1 metadata rules.
+pub fn common_metadata(document: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = document else { return .Null }
+    let names: Vec<str> = []
+    let fields: Vec<std.json.Value> = []
+    for i in 0..keys.len() {
+        if keys[i] == "packages" { continue }
+        names.push(keys[i].clone())
+        if keys[i] == "specVersion" {
+            fields.push(.Str { value: "1.1.0" })
+        } else if keys[i] == r"$schema" {
+            let url = SCHEMA_URL_V1_1.replace("1.1.0", "1.2.0")
+            fields.push(.Str { value: if values[i].as_str() == .Some(url) { SCHEMA_URL_V1_1.clone() } else { "" } })
+        } else { fields.push(values[i].clone()) }
+    }
+    let Vec { items: common_keys } = move names
+    let Vec { items: common_values } = move fields
+    .Object { keys: common_keys, values: common_values }
+}
+
+pub fn valid_folder(path: str) -> bool {
+    if path == "." { return true }
+    if path.is_empty() || path.len() > 200 { return false }
+    for part in path.split("/") {
+        if part == "." || part == ".." || part.is_empty() { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_tag(tag: str) -> bool {
+    if tag.len() > 128 || tag.split("{version}").len() != 2 { return false }
+    let sample = tag.replace("{version}", "1")
+    for part in sample.split("/") {
+        if part.starts_with(".") || part.ends_with(".lock") { return false }
+    }
+    valid_folder(sample) && !tag.contains("..") && !tag.ends_with(".") && !tag.starts_with("-")
+}
+
+priv fn exact(v: std.json.Value, names: Vec<str>) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    if keys.len() != names.len() { return false }
+    for name in names { if v.get_view(name) is .None { return false } }
+    true
+}
+
+pub fn package_entries(doc: std.json.Value) -> Option<Vec<PackageEntry>> {
+    let .Object { keys, .. } = doc else { return .None }
+    let count = 0u64
+    for key in std.buf.view_of(keys) { if key == "packages" { count += 1 } }
+    if count == 0 { return .Some([]) }
+    if count > 1 { return .None }
+    let .Some(.List { items }) = doc.get_view("packages") else { return .None }
+    if items.len() > 256 { return .None }
+    let entries: Vec<PackageEntry> = []
+    let seen: Set<str> = Set.new()
+    for item in std.buf.view_of(items) {
+        if !exact(item, ["path", "releaseTag", "access"]) { return .None }
+        let .Some(p) = item.get_view("path") else { return .None }
+        let path = p.as_str() ?? ""
+        let .Some(t) = item.get_view("releaseTag") else { return .None }
+        let tag = t.as_str() ?? ""
+        if !valid_folder(path) || !valid_tag(tag) || seen.contains(path) { return .None }
+        seen.insert(path.clone())
+        let .Some(.List { items: claims }) = item.get_view("access") else { return .None }
+        if claims.len() > 10 { return .None }
+        let access: Vec<(str, str)> = []
+        for claim in std.buf.view_of(claims) {
+            if !exact(claim, ["kind", "reason"]) { return .None }
+            let .Some(k) = claim.get_view("kind") else { return .None }
+            let kind = k.as_str() ?? ""
+            let .Some(r) = claim.get_view("reason") else { return .None }
+            let .Some(reason) = r.as_str() else { return .None }
+            if reason.len() > 512 { return .None }
+            let known = false
+            for name in ["Net", "Process", "Fs", "Env", "Db", "Stdio", "Tty", "Scheduler", "Clock", "Random"] {
+                if name == kind { known = true }
+            }
+            if !known { return .None }
+            for other in access { if other.0 == kind { return .None } }
+            access.push((kind, reason))
+        }
+        entries.push(PackageEntry { path, tag, access })
+    }
+    .Some(entries)
+}

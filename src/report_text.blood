@@ -67,6 +67,8 @@ pub fn Report.text(r: Report) -> str {
     }
     let d = r.decision
     out.push("Blood scan: ${d.headline()}\n")
+    if !r.resource_summary().is_empty() { out.push("${r.resource_summary()}\n") }
+    for note in r.package_notes { out.push("Package note: $note\n") }
     out.push("Gate: ${gate_words(d.gate)}. Confidence: ${d.confidence.label()}. Checked ${r.files_checked} of ${r.files_seen} files.\n")
     if !r.complete { out.push("Partial scan: this result is incomplete.\n") }
     for reason in d.reasons { out.push("  - $reason\n") }
@@ -132,6 +134,9 @@ pub fn Report.markdown(r: Report) -> str {
     }
     let d = r.decision
     out.push("## Blood scan: ${d.headline()}\n\n")
+    if !r.resource_summary().is_empty() { out.push("${r.resource_summary()}\n\n") }
+    for note in r.package_notes { out.push("- Package note: ${md_text(note)}\n") }
+    if !r.package_notes.is_empty() { out.push("\n") }
     out.push("**Gate:** ${gate_words(d.gate)} · **Confidence:** ${d.confidence.label()} · **Checked:** ${r.files_checked} of ${r.files_seen} files\n\n")
     if !r.complete { out.push("**Partial scan.** Part of the project was not checked.\n\n") }
     for reason in d.reasons { out.push("- ${md_text(reason)}\n") }

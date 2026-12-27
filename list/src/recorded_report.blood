@@ -1,0 +1,74 @@
+namespace blood_scanner_list
+
+const RECORDED_URL: str = "https://hol.org/api/blood/recorded"
+const MISSED: [str; 5] = ["not-cloned", "missing-manifest", "not-scanned", "identity-mismatch", "too-large"]
+
+/// The scan job receives the public revisions once. The sender retrieves the
+/// same plan independently, with a token bound to its request.
+pub fn recorded_list(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--output-json"], [])?
+    let output = opts.value("--output-json") ?? ""
+    if !opts.operands.is_empty() || !output.starts_with("/") { fail Usage { why: "recorded plan needs an absolute output path" } }
+    let run = env_text("GITHUB_RUN_ID")
+    if !made_of(run, 1, 20, "", true) { fail Unread { why: "missing run number" } }
+    let answer = if env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() {
+        alone("curl", ["--disable", "--silent", "--fail", "--max-time", "60", "--url", "$RECORDED_URL?run=$run"], SEND_LIMIT_NS, [0])
+    } else {
+        let body = render(Json.Object([("schema", text(RUN_PLAN)), ("run", text(run))]))
+        let .Some(token) = token_for(body) else { fail Unread { why: "GitHub gave no token" } }
+        curl(token, ["--fail", "--request", "POST", "--header", "Content-Type: application/json", "--data-binary", body, "--url", RECORDED_URL.clone()])
+    }
+    let .Some(source) = answer else { fail Unread { why: "no recorded plan" } }
+    let doc = try { std.json.Value.parse(source)? } catch { _ => fail Unread { why: "unreadable plan" } }
+    let plan = recorded_plan(doc)?
+    if plan.run != run { fail Unread { why: "wrong run" } }
+    write_report(output, source)?
+    say("${plan.entries.len()} recorded entries")
+    0
+}
+
+/// Rebuild the body using only expected identifiers and bounded result fields.
+priv fn checked_entry(item: std.json.Value, id: str) -> Json fails { Unread } {
+    if text_at(item, "id") != .Some(id.clone()) { fail Unread { why: "result outside the ordered plan" } }
+    let .Object { keys, .. } = item else { fail Unread { why: "expected a result" } }
+    if text_at(item, "reason") is .Some(reason) {
+        if keys.len() != 2 || !is_known(reason, MISSED[..]) { fail Unread { why: "invalid failure reason" } }
+        return missed_entry(id, reason)
+    }
+    let version = text_at(item, "version") ?? ""
+    let rules = text_at(item, "rules") ?? ""
+    let digest = text_at(item, "digest") ?? ""
+    let gate = text_at(item, "gate") ?? ""
+    let .Some(complete) = value_at(item, "complete").as_bool() else { fail Unread { why: "missing coverage" } }
+    if keys.len() != 6 || !is_version(version) || !is_digest(rules) || !is_digest(digest) || !is_known(gate, GATES[..]) || (!complete && gate != "unknown" && gate != "blocked") {
+        fail Unread { why: "invalid recorded result" }
+    }
+    Json.Object([
+        ("id", text(id)), ("version", text(version)), ("rules", text(rules)),
+        ("digest", text(digest)), ("complete", Json.Bool(complete)), ("gate", text(gate)),
+    ])
+}
+
+pub fn recorded_report(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--plan", "--results", "--work-dir"], ["--dry-run"])?
+    let work = opts.value("--work-dir") ?? ""
+    if !opts.operands.is_empty() || !work.starts_with("/") { fail Usage { why: "recorded report needs an absolute work path" } }
+    let dry = opts.has("--dry-run")
+    let plan = recorded_plan(read_json_file(opts.value("--plan") ?? "")?)?
+    if !dry && (plan.run != env_text("GITHUB_RUN_ID") || !env_text("ACTIONS_ID_TOKEN_REQUEST_URL").starts_with("https://")) { fail Unread { why: "wrong workflow run" } }
+    let doc = read_json_file(opts.value("--results") ?? "")?
+    let .Some(items) = items_of(value_at(doc, "results")) else { fail Unread { why: "missing results" } }
+    if text_at(doc, "schema") != .Some(RUN_RESULTS.clone()) || text_at(doc, "run") != .Some(plan.run.clone()) || items.len() != plan.entries.len() {
+        fail Unread { why: "results do not match the plan" }
+    }
+    let rows: Vec<Json> = []
+    for i in 0..items.len() { rows.push(checked_entry(items[i], plan.entries[i].id)?) }
+    let body = render(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))]))
+    if body.len() > MAX_BODY_BYTES { fail Unread { why: "results too large" } }
+    if !dry {
+        let status = send_to(RECORDED_URL, body, "$work/body.json")?
+        if status != "201" && status != "200" { fail Unread { why: "recorded results refused ($status)" } }
+    }
+    say("${plan.entries.len()} recorded results checked")
+    0
+}

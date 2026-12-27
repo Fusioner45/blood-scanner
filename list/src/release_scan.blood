@@ -50,12 +50,17 @@ priv fn release_plan(path: str, index: str) -> Vec<PlannedTag> needs { std.sys.F
 }
 
 priv fn fetch_release(r: PlannedTag, dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    checkout_revision(r.repository, r.commit, dir)
+}
+
+priv fn checkout_revision(repository: str, commit: str, dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
     if alone("mkdir", [dir.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
-    if alone("git", ["-C", dir.clone(), "init", "--quiet", "--template="], CLONE_LIMIT_NS, [0]) is .None { return false }
-    if alone("git", ["-C", dir.clone(), "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "https://github.com/${r.repository}.git", r.commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
-    if alone("git", ["-C", dir.clone(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", r.commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    let format = if commit.len() == 64 { "sha256" } else { "sha1" }
+    if alone("git", ["-C", dir.clone(), "init", "--quiet", "--template=", "--object-format=$format"], CLONE_LIMIT_NS, [0]) is .None { return false }
+    if alone("git", ["-C", dir.clone(), "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "https://github.com/$repository.git", commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    if alone("git", ["-C", dir.clone(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
     let head = alone("git", ["-C", dir.clone(), "rev-parse", "HEAD"], CLONE_LIMIT_NS, [0]) ?? ""
-    std.text.trim(head) == r.commit
+    std.text.trim(head) == commit
 }
 
 priv fn binds_report(v: std.json.Value, repo: str, commit: str, folder: str) -> bool {

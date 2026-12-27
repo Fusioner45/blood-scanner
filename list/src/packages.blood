@@ -28,15 +28,7 @@ priv fn listing_names(index: str) -> Map<str, str> fails { Unread } {
 
 priv fn included_folder(folder: str) -> bool {
     if folder.is_empty() { return true }
-    if !is_folder(folder) { return false }
-    if folder.lower() == "web" { return false }
-    for part in folder.split("/") {
-        if part.starts_with(".") { return false }
-        for ignored in ["example", "examples", "sample", "samples", "demo", "demos", "test", "tests", "fixture", "fixtures", "bench", "benches", "benchmark", "benchmarks", "tool", "tools", "site", "sites", "website", "docs", "vendor", "vendored", "third_party", "node_modules", "template", "templates", "proofs", "refusals", "gates", "brand", "branding", "probe", "probes"] {
-            if package_key(part) == ignored { return false }
-        }
-    }
-    true
+    is_folder(folder) && blood_scanner.draft_folder(folder)
 }
 
 /// Secondary commands can identify themselves as internal build or test tools.

@@ -70,8 +70,18 @@ pub fn spec_version(document: std.json.Value) -> Option<str> {
 
 /// Checks a manifest against the specification version it declares.
 pub fn Specs.check(specs: Specs, document: std.json.Value) -> Vec<str> {
+    let issues = specs.metadata(document)
+    if spec_version(document) == .Some("1.2.0") {
+        if package_entries(document) is .None { issues.push("Invalid packages. Check paths, release tags and access reasons.") }
+    }
+    issues
+}
+
+/// Package claims are advisory. Only the common metadata affects conformance points.
+pub fn Specs.metadata(specs: Specs, document: std.json.Value) -> Vec<str> {
     match spec_version(document) ?? "" {
         "1.0.0" => specs.v1_0.check(document),
+        "1.2.0" => specs.v1_1.check(common_metadata(document)),
         _ => specs.v1_1.check(document),
     }
 }

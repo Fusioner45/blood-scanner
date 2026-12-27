@@ -284,7 +284,11 @@ priv fn check_resource(snap: Snapshot, mut out: Ledger) fails { ScanFault } {
     }
     try {
         let doc = blood_scanner.resource.read_document(f.text)?
-        for problem in specs.check(doc) { out.find("RESOURCE_INVALID", f.path, 0, problem, clean_path(problem), "") }
+        if blood_scanner.resource.newer(doc) {
+            out.skip("RESOURCE_INVALID", "Newer blood-resource.json version, not read.")
+            return
+        }
+        for problem in specs.metadata(doc) { out.find("RESOURCE_INVALID", f.path, 0, problem, clean_path(problem), "") }
     } catch {
         blood_scanner.resource.Unreadable { why } => out.find("RESOURCE_INVALID", f.path, 0, "unreadable", clean_path(why), ""),
     }

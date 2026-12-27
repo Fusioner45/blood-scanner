@@ -1,0 +1,102 @@
+namespace blood_scanner
+
+priv fn folder_of(p: PackagePower) -> str {
+    let folder = dir_name(p.file)
+    if folder.is_empty() { "." } else { folder }
+}
+
+priv fn relevant_access(p: PackagePower) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in CAPS {
+        if p.used.contains(c.0) || (p.declared ?? []).contains(c.0) { out.push(c.0.clone()) }
+    }
+    out
+}
+
+/// Compare with the complete inventory after scanning. Never open a path from a claim.
+pub fn package_notes(doc: std.json.Value, inventory: Inventory) -> Vec<str> {
+    if resource.spec_version(doc) != .Some("1.2.0") || doc.get_view("packages") is .None { return [] }
+    let .Some(entries) = resource.package_entries(doc) else { return ["Invalid package list. No package claims were read."] }
+    let notes: Vec<str> = []
+    let claimed: Map<str, u64> = Map.new()
+    for i in 0..entries.len() { claimed.insert(entries[i].path.clone(), i) }
+    for p in inventory.packages {
+        let path = folder_of(p)
+        let .Some(i) = claimed.remove(path) else {
+            notes.push("$path is missing from packages.")
+            continue
+        }
+        let item = entries[i]
+        for cap in relevant_access(p) {
+            let explained = false
+            for pair in item.access {
+                if pair.0 == cap && !pair.1.trim().is_empty() { explained = true }
+            }
+            if !explained { notes.push("$path has no reason for $cap.") }
+        }
+        for pair in item.access {
+            if pair.1.trim().is_empty() { continue }
+            let state = if p.used.contains(pair.0) { "used" } else { "no use found" }
+            notes.push("$path — ${pair.0} ($state). The author says “${clean_path(pair.1)}”")
+        }
+    }
+    for item in entries {
+        if claimed.contains(item.path) { notes.push("${item.path} has no readable package.blood.") }
+    }
+    notes
+}
+
+/// Keep the bounded reason field of the version 2 JSON report.
+pub fn Report.rule_reason(r: Report, result: RuleResult) -> str {
+    let why = result.why.clone()
+    if result.rule_id == "RESOURCE_INVALID" {
+        for note in r.package_notes {
+            if why.len() + note.len() > 1960 {
+                why.push(" More notes in the text report.")
+                break
+            }
+            why.push("\n$note")
+        }
+    }
+    why
+}
+
+pub fn Report.resource_summary(r: Report) -> str {
+    for result in r.results {
+        if result.rule_id == "RESOURCE_INVALID" && result.why.contains("not read") { return result.why.clone() }
+    }
+    ""
+}
+
+pub fn draft_folder(folder: str) -> bool {
+    if folder == "." { return true }
+    if !resource.valid_folder(folder) || folder.lower() == "web" { return false }
+    for part in folder.split("/") {
+        if part.starts_with(".") { return false }
+        for ignored in ["example", "examples", "sample", "samples", "demo", "demos", "test", "tests", "fixture", "fixtures", "bench", "benches", "benchmark", "benchmarks", "tool", "tools", "site", "sites", "website", "docs", "vendor", "vendored", "third_party", "node_modules", "template", "templates", "proofs", "refusals", "gates", "brand", "branding", "probe", "probes"] {
+            if part.lower().replace("-", "_") == ignored { return false }
+        }
+    }
+    true
+}
+
+pub fn Report.resource_draft(r: Report) -> str fails { ScanFault } {
+    let entries: Vec<Json> = []
+    let name = "Project"
+    for p in r.inventory.packages {
+        let path = folder_of(p)
+        if !draft_folder(path) { continue }
+        if entries.len() == 256 { fail ScanFault { why: "More than 256 packages. Choose the folders to describe." } }
+        if entries.is_empty() || path == "." { name = p.name.clone() }
+        let access: Vec<Json> = []
+        for cap in relevant_access(p) {
+            access.push(.Object([entry("kind", .Text(cap.clone())), entry("reason", .Text(""))]))
+        }
+        entries.push(.Object([entry("path", .Text(path)), entry("releaseTag", .Text("v{version}")), entry("access", .List(access))]))
+    }
+    Json.Object([
+        entry("specVersion", .Text("1.2.0")), entry("name", .Text(name)), entry("kind", .Text("package")),
+        entry("summary", .Text("Describe the project in one sentence.")), entry("url", .Text("https://example.org/project")),
+        entry("packages", .List(entries)),
+    ]).pretty()
+}
