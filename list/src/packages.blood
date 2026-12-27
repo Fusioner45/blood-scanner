@@ -1,0 +1,128 @@
+/// Read package metadata from Git objects, without following links in a checkout.
+namespace blood_scanner_list
+
+priv struct PackageChoice {
+    folder: str,
+    name: str,
+    program: bool,
+}
+
+priv fn package_key(name: str) -> str {
+    std.text.replace(name.lower(), "-", "_")
+}
+
+priv fn listing_names(index: str) -> Map<str, str> fails { Unread } {
+    let names: Map<str, str> = Map.new()
+    let root = try { std.json.Value.parse(index)? } catch { _ => fail Unread { why: "invalid catalog index" } }
+    let .Some(items) = items_of(value_at(root, "resources")) else { fail Unread { why: "missing resources" } }
+    for item in items {
+        let targets = scan_targets([text_at(item, "url") ?? ""])
+        if targets.len() != 1 { continue }
+        let key = "${targets[0].owner}/${targets[0].repo}".lower()
+        if names.get_cloned(key) is .None {
+            names.insert(key, text_at(item, "name") ?? targets[0].repo.clone())
+        }
+    }
+    names
+}
+
+priv fn included_folder(folder: str) -> bool {
+    if folder.is_empty() { return true }
+    if !is_folder(folder) { return false }
+    if folder.lower() == "web" { return false }
+    for part in folder.split("/") {
+        if part.starts_with(".") { return false }
+        for ignored in ["example", "examples", "sample", "samples", "demo", "demos", "test", "tests", "fixture", "fixtures", "bench", "benches", "benchmark", "benchmarks", "tool", "tools", "site", "sites", "website", "docs", "vendor", "vendored", "third_party", "node_modules", "template", "templates", "proofs", "refusals", "gates", "brand", "branding", "probe", "probes"] {
+            if package_key(part) == ignored { return false }
+        }
+    }
+    true
+}
+
+/// Secondary commands can identify themselves as internal build or test tools.
+priv fn internal_command(source: str) -> bool {
+    for line in source.split("\n") {
+        if !line.starts_with("//") { break }
+        let note = line.lower()
+        if note.contains("not part of a release") || note.contains("test logs") || note.contains("test data") || note.contains("build helper") { return true }
+    }
+    false
+}
+
+priv fn choose_packages(clone: str, commit: str) -> Vec<PackageChoice> needs { std.sys.Process, std.sys.Env } fails { Unread } {
+    let choices: Vec<PackageChoice> = []
+    let .Some(tree) = alone("git", ["-C", clone.clone(), "ls-tree", "-r", "--format=%(objectmode) %(objectname) %(objectsize) %(path)", commit.clone()], CLONE_LIMIT_NS, [0]) else { fail Unread { why: "cannot list the project tree" } }
+    // Some commands have a conventional main.blood and omit the entry field.
+    let .Some(files) = alone("git", ["-C", clone.clone(), "grep", "--no-textconv", "-I", "-l", "-E", "^((pub|priv) +)?fn +main *[(]", commit.clone(), "--", "main.blood", "*/main.blood"], CLONE_LIMIT_NS, [0, 1]) else { fail Unread { why: "cannot read command entry points" } }
+    let mains: Set<str> = Set.new()
+    for file in files.split("\n") { mains.insert(file.clone()) }
+    let count: u64 = 0
+    for line in tree.split("\n") {
+        if line.len() < 61 || !(line.starts_with("100644 ") || line.starts_with("100755 ")) { continue }
+        let .Ok(pair) = try line[48..].split_once(" ") else { continue }
+        let path = pair.after.clone()
+        if path != "package.blood" && !path.ends_with("/package.blood") { continue }
+        let folder = if path == "package.blood" { "" } else { path[..path.len() - 14].clone() }
+        if !included_folder(folder) { continue }
+        if pair.before.len() > 6 { fail Unread { why: "package manifest exceeds 999999 bytes" } }
+        count += 1
+        if count > MAX_FOLDERS { fail Unread { why: "too many package folders" } }
+        let oid = line[7..47].clone()
+        if !is_commit(oid) { fail Unread { why: "invalid manifest object" } }
+        let .Some(source) = alone("git", ["-C", clone.clone(), "cat-file", "blob", oid], CLONE_LIMIT_NS, [0]) else { fail Unread { why: "cannot read package manifest" } }
+        let .Ok(m) = try blood_scanner.read_manifest(path, source) else { continue }
+        if !is_repo_word(m.name) { continue }
+        let base = if folder.is_empty() { "" } else { "$folder/" }
+        let src = if m.src.is_empty() || m.src == "." { "" } else { "${m.src}/" }
+        let program = !m.entry.is_empty() || mains.contains("$commit:$base${src}main.blood")
+        if program && !folder.is_empty() && internal_command(source) { continue }
+        if program && m.version.is_empty() && (folder == "pack" || folder == "build" || folder == "dist") { continue }
+        choices.push(PackageChoice { folder, name: m.name.clone(), program })
+    }
+    choices
+}
+
+priv fn main_folder(choices: Vec<PackageChoice>, listing: str) -> Option<str> {
+    let found: Option<str> = .None
+    let matches: u64 = 0
+    for choice in choices {
+        if choice.folder.is_empty() { return .Some("") }
+        if package_key(choice.name) == package_key(listing) {
+            matches += 1
+            found = .Some(choice.folder.clone())
+        }
+    }
+    if matches == 1 { found } else { .None }
+}
+
+pub fn packages_list(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--index", "--work-dir", "--output-json"], [])?
+    let work = opts.value("--work-dir") ?? ""
+    let output = opts.value("--output-json") ?? ""
+    if !work.starts_with("/") || output.is_empty() || !opts.operands.is_empty() { fail Usage { why: "packages list needs an absolute --work-dir and --output-json" } }
+    if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "list packages without a GitHub token" } }
+    let index = read_file(opts.value("--index") ?? "blood.json")?
+    let names = listing_names(index)?
+    let rows: Vec<Json> = []
+    let n: u64 = 0
+    let status = 0u8
+    for target in index_targets(index)? {
+        let repo = "${target.owner}/${target.repo}"
+        if repo.lower() == "anomalyco/blood" { continue }
+        n += 1
+        let clone = "$work/project-$n"
+        let .Some(commit) = clone_project(target, clone) else {
+            say_error("$repo: clone failed")
+            status = 1
+            continue
+        }
+        let choices = choose_packages(clone, commit)?
+        let primary = main_folder(choices, names.get_cloned(repo.lower()) ?? target.repo.clone())
+        say("$repo: ${choices.len()} packages")
+        for p in choices {
+            rows.push(Json.Object([("repository", text(repo)), ("commit", text(commit)), ("folder", text(p.folder)), ("name", text(p.name)), ("main", Json.Bool(primary == .Some(p.folder.clone()))), ("kind", text(if p.program { "program" } else { "library" }))]))
+        }
+    }
+    write_report(output, render(Json.List(rows)))?
+    status
+}
