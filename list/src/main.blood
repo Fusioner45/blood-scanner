@@ -3,7 +3,7 @@
 namespace blood_scanner_list
 
 /// The release workflow refuses a build whose programs do not all name the version of `package.blood`.
-pub const TOOL_VERSION: str = "0.9.0"
+pub const TOOL_VERSION: str = "0.10.0"
 
 const USAGE: str = "usage: blood-scanner-list <command> [options]
 
@@ -40,6 +40,8 @@ const USAGE: str = "usage: blood-scanner-list <command> [options]
   repository check                            check the workflows, schemas and examples of the list's own repository
   packages list --work-dir DIR --output-json FILE [--index FILE]
                                               list package folders and entry points
+  versions scan --plan FILE --work-dir DIR --output-dir DIR --scanner FILE --tool-commit SHA --blood FILE [--index FILE]
+  versions report --plan FILE --reports DIR --work-dir DIR [--index FILE] [--dry-run]
   versions list --output-json FILE [--index FILE] [--state FILE] [--rules ID]
                                               list up to ten new releases per repository
   versions validate FILE...                  check package version records from the repository root"
@@ -66,6 +68,8 @@ priv fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "manifest validate" => manifest_validate(rest)?,
         "versions validate" => versions_validate(rest)?,
         "packages list" => packages_list(rest)?,
+        "versions scan" => versions_scan(rest)?,
+        "versions report" => versions_report(rest)?,
         "versions list" => versions_list(rest)?,
         "prs validate" => prs_validate(rest)?,
         "prs publish" => prs_publish(rest)?,

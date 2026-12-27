@@ -1,0 +1,134 @@
+/// Each attempt uses a new project, home and package cache. Never run a downloaded package.
+namespace blood_scanner_list
+
+priv struct Trial {
+    checksum: str,
+    installed: str,
+    checked: str,
+    flags: Vec<Json>,
+    native: Json,
+    deps: Vec<Json>,
+}
+
+priv fn run_blood(binary: str, home: str, args: Vec<str>, codes: [u8]) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(binary)
+    cmd.args = args.clone()
+    cmd.cwd = home.clone()
+    cmd.env = .Some(["PATH=${env_text("PATH")}", "HOME=$home-home", "XDG_CACHE_HOME=$home-objects", "BLOOD_PKG_CACHE=$home-cache", "LC_ALL=C", "BLOOD_TOOLCHAIN_AUTO=0",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https", "GIT_LFS_SKIP_SMUDGE=1"])
+    cmd.timeout_ns = SCAN_LIMIT_NS
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if ran.timed_out { return .None }
+    let .Code { code } = ran.status else { return .None }
+    for allowed in codes {
+        if code == allowed { return .Some(if ran.stdout.is_empty() { ran.stderr.clone() } else { ran.stdout.clone() }) }
+    }
+    .None
+}
+
+priv fn pkg_info(binary: str, home: str, name: str) -> std.json.Value needs { std.sys.Process, std.sys.Env } {
+    let body = run_blood(binary, home, ["--json", "pkg", "info", name.clone()], [0]) ?? ""
+    try { std.json.Value.parse(body)? } catch { _ => std.json.Value.Null }
+}
+
+priv fn trial_project(home: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    if alone("mkdir", [home.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    write_report("$home/package.blood", "Package { name: \"registry_check\"\n    version: \"0.1.0\" }\n")?
+    write_report("$home/check.blood", "namespace registry_check\npub fn ready() -> bool { true }\n")?
+    true
+}
+
+priv fn permission_words(line: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let value = false
+    for word in line.split(" ") {
+        if word.is_empty() { continue }
+        if word.len() > 128 || out.len() >= 128 { return .None }
+        if value {
+            if !std.text.is_ascii_alpha(word.byte(0)) && word.byte(0) != '_' { return .None }
+            for i in 0..word.len() {
+                let b = word.byte(i)
+                if !(std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == ',') { return .None }
+            }
+            value = false
+        } else if word == "--caps" || word == "--allow-callback" { value = true }
+        else if word != "--allow-ffi" { return .None }
+        out.push(word.clone())
+    }
+    if value || out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str) -> Trial needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    let t = Trial { checksum: "", installed: "failed", checked: "not-run", flags: [], native: .Null, deps: [] }
+    let first = "$base-first"
+    let second = "$base-replay"
+    if !trial_project(first)? || !trial_project(second)? { fail Unread { why: "install folders must be fresh" } }
+    let args: Vec<str> = ["--json", "pkg", "add", if r.tag.is_empty() { "github:${r.repository}" } else { "github:${r.repository}@${r.tag}" }, "--name", p.name.clone()]
+    if r.tag.is_empty() { args.push("--rev"); args.push(r.commit.clone()) }
+    if !p.folder.is_empty() { args.push("--path"); args.push(p.folder.clone()) }
+    let .Some(answer) = run_blood(binary, first, args, [0, 3]) else { return t }
+    let v = try { std.json.Value.parse(answer)? } catch { _ => return t }
+    if text_at(v, "code") == .Some("authority_required") {
+        let .Some(required) = items_of(value_at(v, "required")) else { return t }
+        for issue in required {
+            if text_at(issue, "name") != .Some(p.name.clone()) { continue }
+            let .Some(words) = permission_words(text_at(issue, "cli_flags") ?? "") else { return t }
+            for word in words { args.push(word.clone()); t.flags.push(text(word)) }
+        }
+        if t.flags.is_empty() || run_blood(binary, first, args, [0]) is .None { return t }
+    }
+    let info = pkg_info(binary, first, p.name)
+    let source = value_at(info, "source")
+    let hash = text_at(source, "hash") ?? ""
+    if !hash.starts_with("blake3:") || hash.len() != 71 || !is_hex(hash[7..].clone()) || text_at(source, "commit") != .Some(r.commit.clone()) { return t }
+    t.checksum = hash.clone()
+    t.native = Json.Bool((value_at(info, "allow_ffi").as_bool() ?? false) || text_at(info, "ffi_summary") is .Some(_))
+    if items_of(value_at(info, "deps")) is .Some(deps) {
+        if deps.len() > 128 { return t }
+        for dep in deps {
+            let .Str(name) = dep else { continue }
+            if !is_repo_word(name) || name.starts_with("-") { return t }
+            let child = value_at(pkg_info(binary, first, name), "source")
+            let .Some(url) = text_at(child, "url") else { continue }
+            let .Some(sha) = text_at(child, "commit") else { continue }
+            t.deps.push(Json.Object([("name", text(name)), ("address", text(url)), ("tag", if text_at(child, "tag") is .Some(tag) { text(tag) } else { Json.Null }), ("commit", text(sha)), ("folder", text(text_at(child, "path") ?? ""))]))
+        }
+    }
+    args.push("--hash")
+    args.push(hash.clone())
+    if run_blood(binary, second, args, [0]) is .None { return t }
+    let pinned = value_at(pkg_info(binary, second, p.name), "source")
+    if text_at(pinned, "commit") != .Some(r.commit.clone()) || text_at(pinned, "hash") != .Some(hash) { return t }
+    t.installed = "passed"
+    t.checked = if run_blood(binary, second, ["check", "--all-errors"], [0]) is .Some(_) { "passed" } else { "failed" }
+    t
+}
+
+priv fn release_gate(gate: str) -> str {
+    if gate == "unknown" { "not-checked" } else { gate.clone() }
+}
+
+priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, report: str, blood: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unread } {
+    let gate = "not-checked"
+    let rules = blood_scanner.ruleset_digest()
+    let digest = Json.Null
+    if !report.is_empty() {
+        let v = try { std.json.Value.parse(report)? } catch { _ => fail Unread { why: "invalid scan" } }
+        if !binds_report(v, r.repository, r.commit, p.folder) { fail Unread { why: "scan identity mismatch" } }
+        let .Ok(rec) = try read_record(v, r.commit) else { fail Unread { why: "invalid scan record" } }
+        rules = rec.ruleset_digest.clone()
+        gate = release_gate(rec.gate)
+        digest = text(rec.result_hash)
+    }
+    let trial = if p.program || gate == "blocked" {
+        Trial { checksum: "", installed: "not-run", checked: "not-run", flags: [], native: .Null, deps: [] }
+    } else { install_twice(r, p, binary, base)? }
+    render(Json.Object([
+        ("schema", text("blood-package-version.v1")), ("repository", text(r.repository)), ("folder", text(p.folder)), ("name", text(p.name)),
+        ("kind", text(if p.program { "program" } else { "library" })), ("version", text(r.version)), ("tag", if r.tag.is_empty() { Json.Null } else { text(r.tag) }), ("commit", text(r.commit)),
+        ("checksum", if trial.checksum.is_empty() { Json.Null } else { text(trial.checksum) }), ("cli_flags", Json.List(trial.flags)),
+        ("native", trial.native), ("dependencies", Json.List(trial.deps)), ("license", text("NOASSERTION")),
+        ("blood_version", text(blood)), ("install", text(trial.installed)), ("check", text(trial.checked)), ("scan", text(gate)),
+        ("report_digest", digest), ("ruleset_digest", text(rules)), ("checked_at", text("${now_text()[..19]}Z"))
+    ]))
+}
