@@ -343,6 +343,22 @@ Every field is required, the path names one file, and the entry stops working af
 
 An accepted finding no longer fails your own run. It keeps its effect on the score, and every report shows it with the reason, owner and date, so a project cannot raise its public score by excusing itself.
 
+### Describe the packages
+
+Run `blood-scanner resource .` to print a draft of `blood-resource.json`. Use `-o draft.json` to save it. Check the name, summary, address and package folders. Fill in each empty reason.
+
+Version 1.2.0 adds an optional `packages` list. Each entry gives the folder containing `package.blood` (`.` for the root), a tag pattern with one `{version}` and the reasons for access.
+
+```json
+{
+  "path": "cli",
+  "releaseTag": "v{version}",
+  "access": [{ "kind": "Fs", "reason": "Reads the file named on the command line." }]
+}
+```
+
+Reports distinguish what the author says from what the scanner found. Package notes do not affect the score or select which folders to scan. The scanner still reads versions 1.0.0 and 1.1.0. It skips newer versions it does not recognize.
+
 ## The result
 
 **Gate** is the short answer.

@@ -199,6 +199,10 @@ pub fn is_passing_error(status: str) -> bool { status == "no answer" || (status.
 
 /// The HTTP status of the receiver, or "no answer".
 priv fn send(body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    send_to(INTAKE, body, file)?
+}
+
+priv fn send_to(endpoint: str, body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
     write_report(file, body)?
     let last = "no answer"
     for _ in 0..3 {
@@ -206,7 +210,7 @@ priv fn send(body: str, file: str) -> str needs { std.sys.Process, std.sys.Env, 
             last = "no token"
             continue
         }
-        last = curl(token, ["--request", "POST", "--header", "Content-Type: application/json", "--data-binary", "@$file", "--output", "/dev/null", "--write-out", "%{http_code}", "--url", INTAKE.clone()]) ?? "no answer"
+        last = curl(token, ["--request", "POST", "--header", "Content-Type: application/json", "--data-binary", "@$file", "--output", "/dev/null", "--write-out", "%{http_code}", "--url", endpoint.clone()]) ?? "no answer"
         if !is_passing_error(last) { break }
     }
     last

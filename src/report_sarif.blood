@@ -88,6 +88,10 @@ pub fn Report.sarif(r: Report) -> str {
                 entry("name", .Text(TOOL_NAME.clone())), entry("version", .Text(TOOL_VERSION.clone())),
                 entry("informationUri", .Text("https://github.com/hashgraph-online/blood-scanner")), entry("rules", .List(rules)),
             ]))])),
+            entry("properties", .Object([
+                entry("packageNotes", .List([Json.Text(s.clone()) for s in r.package_notes])),
+                entry("resourceStatus", .Text(r.resource_summary())),
+            ])),
             entry("results", .List(results)),
         ])])),
     ]).pretty()

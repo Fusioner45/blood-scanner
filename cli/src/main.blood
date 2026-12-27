@@ -2,8 +2,16 @@
 namespace blood_scanner_cli
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.11.0")
+@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.12.0")
 pub enum ScannerCmd {
+    /// Print a draft blood-resource.json with empty access reasons
+    Resource {
+        @cli.Command(positional: true)
+        target: str,
+        /// Write the draft to this file instead of standard output
+        @cli.Command(long: "output", short: "o", value_name: "FILE")
+        output: Option<str>,
+    },
     /// Scan a Blood project directory
     Scan {
         /// Directory to scan
@@ -311,6 +319,22 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     }
     try {
         match cmd {
+            .Resource { target, output } => {
+                let snap = try { blood_scanner.collect_snapshot(target)? } catch {
+                    _ => fail CliError { message: "cannot read target directory" },
+                }
+                let draft = try {
+                    let report = blood_scanner.scan_snapshot(move snap, blood_scanner.ScanOptions {})?
+                    report.resource_draft()?
+                } catch { blood_scanner.ScanFault { why } => fail CliError { message: why } }
+                match output {
+                    .Some(path) => write_file(path, draft)?,
+                    .None => try { std.sys.Stdio.write_out("$draft\n")? } catch {
+                        _ => fail CliError { message: "cannot write the draft" },
+                    },
+                }
+                0u8
+            },
             .Action => run_action()?,
             .AgentReport { result } => run_agent_report(result)?,
             .Verify { target, online } => run_verify(target, online)?,

@@ -1,0 +1,94 @@
+/// A recorded run scans only the exact objects and package folders in its plan.
+namespace blood_scanner_list
+
+const RUN_PLAN: str = "blood-recorded-plan.v1"
+const RUN_RESULTS: str = "blood-recorded-results.v1"
+
+priv struct RecordedEntry {
+    id: str,
+    repository: str,
+    at: FolderScan,
+}
+
+priv struct RecordedPlan {
+    run: str,
+    entries: Vec<RecordedEntry>,
+}
+
+priv fn recorded_plan(doc: std.json.Value) -> RecordedPlan fails { Unread } {
+    let run = text_at(doc, "run") ?? ""
+    if text_at(doc, "schema") != .Some(RUN_PLAN.clone()) || !made_of(run, 1, 20, "", true) {
+        fail Unread { why: "invalid recorded run" }
+    }
+    let .Some(items) = items_of(value_at(doc, "entries")) else { fail Unread { why: "missing entries" } }
+    if items.len() > 4000 { fail Unread { why: "too many entries" } }
+    let seen: Set<str> = Set.new()
+    let entries: Vec<RecordedEntry> = []
+    for item in items {
+        let id = text_at(item, "id") ?? ""
+        let repo = text_at(item, "repo") ?? ""
+        let repository = text_at(item, "repository") ?? ""
+        let commit = text_at(item, "commit") ?? ""
+        let .Some(path) = text_at(item, "path") else { fail Unread { why: "missing package path" } }
+        let targets = scan_targets(["https://github.com/$repository"])
+        if !made_of(id, 1, 64, "-", false) || seen.contains(id) || !made_of(repo, 1, 20, "", true) || repository.len() > 150 || !is_repository(repository) || targets.len() != 1 || !is_commit(commit) || (!path.is_empty() && !is_folder(path)) {
+            fail Unread { why: "invalid or repeated recorded entry" }
+        }
+        seen.insert(id.clone())
+        entries.push(RecordedEntry { id, repository, at: FolderScan { target: targets[0].clone(), path, commit, state: "" } })
+    }
+    RecordedPlan { run, entries }
+}
+
+priv fn missed_entry(id: str, reason: str) -> Json {
+    Json.Object([("id", text(id)), ("reason", text(reason))])
+}
+
+priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str, file: str) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    let at = entry.at
+    let path = if at.path.is_empty() { "package.blood" } else { "${at.path}/package.blood" }
+    let mode = alone("git", ["-C", dir.clone(), "ls-tree", at.commit.clone(), "--", path], CLONE_LIMIT_NS, [0]) ?? ""
+    if !mode.starts_with("100644 blob ") && !mode.starts_with("100755 blob ") { return missed_entry(entry.id, "missing-manifest") }
+    let state = scan_folder(at, scanner, dir, tool, file)?
+    if state != "scanned" { return missed_entry(entry.id, state) }
+    let doc = read_json_file(file)?
+    if !binds_report(doc, entry.repository, at.commit, at.path) { return missed_entry(entry.id, "identity-mismatch") }
+    let record = try { read_record(doc, at.commit)? } catch { _ => return missed_entry(entry.id, "not-scanned") }
+    Json.Object([
+        ("id", text(entry.id)), ("version", text(record.scanner_version)),
+        ("rules", text(record.ruleset_digest)), ("digest", text(record.result_hash)),
+        ("complete", Json.Bool(record.complete)), ("gate", text(record.gate)),
+    ])
+}
+
+pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--plan", "--scanner", "--tool-commit", "--work-dir", "--output-json"], [])?
+    let work = opts.value("--work-dir") ?? ""
+    let scanner = opts.value("--scanner") ?? ""
+    let tool = opts.value("--tool-commit") ?? ""
+    let output = opts.value("--output-json") ?? ""
+    if !work.starts_with("/") || !output.starts_with("/") || !scanner.starts_with("/") || !is_commit(tool) || !opts.operands.is_empty() {
+        fail Usage { why: "recorded scan needs absolute work, output and scanner paths and a scanner commit" }
+    }
+    if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "recorded scans require a job without credentials" } }
+    let plan = recorded_plan(read_json_file(opts.value("--plan") ?? "")?)?
+    let rows: Vec<Json> = []
+    let previous = ""
+    let dir = ""
+    let ready = false
+    let missed = 0u64
+    for entry in plan.entries {
+        let key = "${entry.repository}@${entry.at.commit}"
+        if key != previous {
+            dir = "$work/revision-${rows.len()}"
+            ready = checkout_revision(entry.repository, entry.at.commit, dir)
+            previous = key
+        }
+        let result = if ready { recorded_result(entry, dir, scanner, tool, "$work/report.json")? } else { missed_entry(entry.id, "not-cloned") }
+        if result is .Object(fields) && fields.len() == 2 { missed += 1 }
+        rows.push(result)
+    }
+    write_report(output, render(Json.Object([("schema", text(RUN_RESULTS)), ("run", text(plan.run)), ("results", Json.List(rows))])))?
+    say("${plan.entries.len()} entries, $missed without reports")
+    0
+}

@@ -52,6 +52,7 @@ pub struct Report {
     pub policy: Option<Policy>,
     /// What each package and dependency can reach.
     pub inventory: Inventory,
+    pub package_notes: Vec<str>,
     /// Set once the report was compared with another version of the project.
     pub changes: Option<PowerDiff>,
 }
@@ -91,8 +92,13 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
     }
     snap.gaps.sort_by_key(|g| g.reason.label())
     let decision = decide(results, findings, complete, narrow, options.profile.unmet(results))
+    let notes: Vec<str> = []
+    if snap.file("blood-resource.json") is .Some(file) {
+        if (try resource.read_document(file.text)) is .Ok(doc) { notes = package_notes(doc, inventory) }
+    }
     if malformed > 0 { decision.reasons.push("$malformed Blood file(s) did not follow the language's quoting rules. All their text was treated as code.") }
     Report {
+        package_notes: notes,
         options: options.clone(), tree_digest: snap.tree_digest.clone(), rules_digest, toolchain, decision, results, findings,
         files_seen: snap.files_seen, files_checked: snap.files.len(), gaps: snap.gaps, complete, policy: .None, inventory, changes: .None,
     }
