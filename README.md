@@ -170,6 +170,12 @@ The same step without the Action: `blood-scanner-online submit . --open-pr`, see
 
 [Browse the Blood projects on HOL](https://hol.org/blood-lang?utm_source=github&utm_medium=readme&utm_campaign=blood&utm_content=scanner_projects). Each one has a page with its latest nightly result, its findings and a badge. To add yours, [open a pull request on Awesome Blood](https://github.com/hashgraph-online/awesome-blood/blob/main/CONTRIBUTING.md). A listing is free, and so is claiming its page as the owner.
 
+For example, these badges link to [Blood Scanner’s listing](https://hol.org/registry/blood-lang/awesome-blood-scanner). The project score covers the repository. The version badge shows the scan result for the latest checked release of the main package.
+
+| Project score | Latest checked release |
+| --- | --- |
+| [![Blood Scanner project score](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-blood-scanner)](https://hol.org/registry/blood-lang/awesome-blood-scanner) | [![Blood Scanner version and scan result](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-blood-scanner%3Fversion%3Dlatest)](https://hol.org/registry/blood-lang/awesome-blood-scanner) |
+
 ## What it checks
 
 Every rule is in [docs/rules.md](docs/rules.md), with its severity, its weight, how to fix a finding, and a dangerous and a safe example.
