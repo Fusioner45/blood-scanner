@@ -89,6 +89,7 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
         }
         let choices = choose_packages(dir, r.commit)?
         let primary = main_folder(choices, names.get_cloned(r.repository.lower()) ?? r.target.repo.clone())
+        let locked = locked_sources(dir, r.commit, names)
         for p in choices {
             if !r.scoped.is_empty() && p.name != r.scoped { continue }
             if n >= MAX_FOLDERS { fail Unread { why: "release scan exceeds the folder limit" } }
@@ -97,7 +98,7 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
             if primary == .Some(p.folder.clone()) { write_report("$out/main-$n", "main")? }
             let state = scan_folder(row, scanner, dir, tool, report_file(out, n))?
             let report = if state == "scanned" { read_file(report_file(out, n))? } else { "" }
-            let record = check_install(r, p, compiler, "$work/install-$n", report, "0.0.25")?
+            let record = check_install(r, p, compiler, "$work/install-$n", report, "0.0.25", locked)?
             if state == "too-large" { write_report("$out/oversize-$n", "too-large")? }
             write_report("$out/version-$n.json", record)?
             say("${r.repository} ${r.tag} ${p.name}: $state")
