@@ -1,0 +1,74 @@
+/// Only numeric file names cross the artifact boundary. The plan comes from a separate job.
+namespace blood_scanner_list
+
+priv fn planned_record(plan: Vec<PlannedTag>, v: std.json.Value) -> bool {
+    let repo = text_at(v, "repository") ?? ""
+    let tag = text_at(v, "tag") ?? ""
+    let commit = text_at(v, "commit") ?? ""
+    let version = text_at(v, "version") ?? ""
+    let name = text_at(v, "name") ?? ""
+    for p in plan {
+        if p.repository == repo && p.tag == tag && p.version == version && p.commit == commit && (p.scoped.is_empty() || p.scoped == name) { return true }
+    }
+    false
+}
+
+priv fn release_body(body: str, run: str, reason: str, primary: bool) -> str {
+    "{\"schema\":\"hol.blood-package-report.v1\",\"workflow_run_id\":\"$run\",\"main\":$primary,\"reason\":\"$reason\",\"record\":$body}"
+}
+
+pub fn versions_report(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread, blood_scanner.resource.SchemaRefused } {
+    let opts = Options.parse(words, ["--index", "--plan", "--reports", "--work-dir"], ["--dry-run"])?
+    let folder = opts.value("--reports") ?? ""
+    let work = opts.value("--work-dir") ?? ""
+    if !folder.starts_with("/") || !work.starts_with("/") || !opts.operands.is_empty() { fail Usage { why: "versions report needs absolute report and work paths" } }
+    let dry = opts.has("--dry-run")
+    let run = env_text("GITHUB_RUN_ID")
+    if !dry && (run.is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_URL").starts_with("https://")) { fail Unread { why: "use --dry-run outside GitHub Actions" } }
+    let plan = release_plan(opts.value("--plan") ?? "", read_file(opts.value("--index") ?? "blood.json")?)?
+    let schema = blood_scanner.resource.Schema.parse(read_file("schema/blood-package-version-v1.schema.json")?)?
+    let .Some(count) = read_json_file("$folder/count.json")?.as_u64() else { fail Unread { why: "missing release count" } }
+    if count > MAX_FOLDERS { fail Unread { why: "too many records" } }
+    let seen: Set<str> = Set.new()
+    for i in 0..count {
+        let n = i + 1
+        let file = "$folder/version-$n.json"
+        let raw = read_file(file)?
+        if raw.len() > 200_000 { fail Unread { why: "record $n is too large" } }
+        let v = try { std.json.Value.parse(raw)? } catch { _ => fail Unread { why: "invalid record $n" } }
+        if !planned_record(plan, v) { fail Unread { why: "record $n is outside the release plan" } }
+        for issue in schema.check(v) { fail Unread { why: "record $n: ${issue.text()}" } }
+        let repo = text_at(v, "repository") ?? ""
+        let path = text_at(v, "folder") ?? ""
+        let commit = text_at(v, "commit") ?? ""
+        let key = "$repo:$path:${text_at(v, "tag") ?? ""}"
+        if seen.contains(key) { fail Unread { why: "duplicate release record" } }
+        seen.insert(key.clone())
+        let reason = "not-scanned"
+        if text_at(v, "report_digest") is .Some(digest) {
+            let report = read_file(report_file(folder, n))?
+            let doc = try { std.json.Value.parse(report)? } catch { _ => fail Unread { why: "invalid report $n" } }
+            if !binds_report(doc, repo, commit, path) { fail Unread { why: "report $n names another package" } }
+            let .Ok(record) = try read_record(doc, commit) else { fail Unread { why: "invalid scan $n" } }
+            if digest != record.result_hash || text_at(v, "scan") != .Some(release_gate(record.gate)) || text_at(v, "ruleset_digest") != .Some(record.ruleset_digest.clone()) { fail Unread { why: "record $n contradicts the scan" } }
+            let targets = scan_targets(["https://github.com/$repo"])
+            let row = FolderScan { target: targets[0].clone(), path, commit, state: "scanned" }
+            let body = std.text.replace(report_body(row, run, report), "\"schema\":\"$BODY_SCHEMA\"", "\"schema\":\"hol.blood-release-scan.v1\"")
+            let status = if body.len() > MAX_BODY_BYTES { "413" } else if dry { "201" } else { send(body, "$work/body.json")? }
+            if status == "413" { reason = "too-large" }
+            else if status == "201" || status == "409" { reason = "" }
+            else { fail Unread { why: "scan $n returned $status" } }
+        } else {
+            if text_at(v, "scan") != .Some("not-checked") { fail Unread { why: "missing report $n" } }
+            if (try read_file("$folder/oversize-$n")) is .Ok(_) { reason = "too-large" }
+        }
+        let primary = (try read_file("$folder/main-$n")) is .Ok(_)
+        let body = release_body(raw, run, reason, primary)
+        if !dry {
+            let code = send(body, "$work/body.json")?
+            if code != "201" && code != "409" && code != "200" { fail Unread { why: "version $n returned $code" } }
+        }
+    }
+    say("$count version records ${if dry { "validated" } else { "sent" }}.")
+    0
+}

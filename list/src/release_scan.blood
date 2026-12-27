@@ -1,0 +1,108 @@
+/// Release jobs share a plan written before any checkout. Only the scan job reads projects.
+namespace blood_scanner_list
+
+priv struct PlannedTag {
+    target: Target,
+    repository: str,
+    tag: str,
+    version: str,
+    commit: str,
+    scoped: str,
+}
+
+priv fn read_json_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Unread } {
+    let source = read_file(path)?
+    try { std.json.Value.parse(source)? } catch { _ => fail Unread { why: "invalid JSON in $path" } }
+}
+
+priv fn release_plan(path: str, index: str) -> Vec<PlannedTag> needs { std.sys.Fs } fails { Unread } {
+    let plan = read_json_file(path)?
+    if text_at(plan, "schema") != .Some("blood-release-plan.v1") { fail Unread { why: "unknown release plan" } }
+    let .Some(projects) = items_of(value_at(plan, "projects")) else { fail Unread { why: "missing projects" } }
+    let known: Set<str> = Set.new()
+    for t in index_targets(index)? { known.insert("${t.owner}/${t.repo}") }
+    let seen: Set<str> = Set.new()
+    let rows: Vec<PlannedTag> = []
+    for project in projects {
+        let repo = text_at(project, "repository") ?? ""
+        if !known.contains(repo) || seen.contains(repo) { fail Unread { why: "unlisted or repeated project" } }
+        seen.insert(repo.clone())
+        if repo.lower() == "anomalyco/blood" { continue }
+        let targets = scan_targets(["https://github.com/$repo"])
+        let .Some(tags) = items_of(value_at(project, "versions")) else { fail Unread { why: "missing versions" } }
+        if tags.len() > 10 { fail Unread { why: "too many tags" } }
+        for item in tags {
+            let tag = text_at(item, "tag") ?? ""
+            let commit = text_at(item, "commit") ?? ""
+            let scoped = text_at(item, "package") ?? ""
+            let names: Set<str> = Set.new()
+            if !scoped.is_empty() { names.insert(scoped.clone()) }
+            if tag.is_empty() && commit.len() == 40 && is_commit(commit) && scoped.is_empty() && text_at(item, "version") == .Some(commit.clone()) {
+                rows.push(PlannedTag { target: targets[0].clone(), repository: repo.clone(), tag, version: commit.clone(), commit, scoped })
+                continue
+            }
+            let .Some(parsed) = release_tag(tag, commit, names) else { fail Unread { why: "invalid release tag" } }
+            if commit.len() != 40 || !is_commit(commit) || parsed.package_name != scoped || text_at(item, "version") != .Some(parsed.version.clone()) { fail Unread { why: "invalid release identity" } }
+            rows.push(PlannedTag { target: targets[0].clone(), repository: repo.clone(), tag, version: parsed.version.clone(), commit, scoped })
+        }
+    }
+    rows
+}
+
+priv fn fetch_release(r: PlannedTag, dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    if alone("mkdir", [dir.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    if alone("git", ["-C", dir.clone(), "init", "--quiet", "--template="], CLONE_LIMIT_NS, [0]) is .None { return false }
+    if alone("git", ["-C", dir.clone(), "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", "https://github.com/${r.repository}.git", r.commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    if alone("git", ["-C", dir.clone(), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", r.commit.clone()], CLONE_LIMIT_NS, [0]) is .None { return false }
+    let head = alone("git", ["-C", dir.clone(), "rev-parse", "HEAD"], CLONE_LIMIT_NS, [0]) ?? ""
+    std.text.trim(head) == r.commit
+}
+
+priv fn binds_report(v: std.json.Value, repo: str, commit: str, folder: str) -> bool {
+    let input = value_at(v, "input")
+    text_at(input, "commit") == .Some(commit.clone()) && text_at(input, "repository") == .Some("https://github.com/$repo") && (text_at(input, "packagePath") ?? "") == folder
+}
+
+pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Usage, Unread } {
+    let opts = Options.parse(words, ["--index", "--plan", "--scanner", "--tool-commit", "--work-dir", "--output-dir", "--blood"], [])?
+    let work = opts.value("--work-dir") ?? ""
+    let out = opts.value("--output-dir") ?? ""
+    let scanner = opts.value("--scanner") ?? ""
+    let compiler = opts.value("--blood") ?? ""
+    let tool = opts.value("--tool-commit") ?? ""
+    if !work.starts_with("/") || !out.starts_with("/") || !scanner.starts_with("/") || !compiler.starts_with("/") || !is_commit(tool) || !opts.operands.is_empty() { fail Usage { why: "versions scan needs absolute work, output, scanner and Blood paths and a scanner commit" } }
+    if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "release checks require a job without credentials" } }
+    let index = read_file(opts.value("--index") ?? "blood.json")?
+    let version = alone(compiler, ["--version"], SCAN_LIMIT_NS, [0]) ?? ""
+    if !version.starts_with("blood 0.0.25 ") { fail Unread { why: "release checks require Blood 0.0.25" } }
+    let names = listing_names(index)?
+    let plan = release_plan(opts.value("--plan") ?? "", index)?
+    let (i, n): (u64, u64) = (0, 0)
+    let status = 0u8
+    for r in plan {
+        i += 1
+        let dir = "$work/tag-$i"
+        if !fetch_release(r, dir) {
+            say_error("${r.repository} ${r.tag}: fetch failed")
+            status = 1
+            continue
+        }
+        let choices = choose_packages(dir, r.commit)?
+        let primary = main_folder(choices, names.get_cloned(r.repository.lower()) ?? r.target.repo.clone())
+        for p in choices {
+            if !r.scoped.is_empty() && p.name != r.scoped { continue }
+            if n >= MAX_FOLDERS { fail Unread { why: "release scan exceeds the folder limit" } }
+            n += 1
+            let row = FolderScan { target: r.target.clone(), path: p.folder.clone(), commit: r.commit.clone(), state: "" }
+            if primary == .Some(p.folder.clone()) { write_report("$out/main-$n", "main")? }
+            let state = scan_folder(row, scanner, dir, tool, report_file(out, n))?
+            let report = if state == "scanned" { read_file(report_file(out, n))? } else { "" }
+            let record = check_install(r, p, compiler, "$work/install-$n", report, "0.0.25")?
+            if state == "too-large" { write_report("$out/oversize-$n", "too-large")? }
+            write_report("$out/version-$n.json", record)?
+            say("${r.repository} ${r.tag} ${p.name}: $state")
+        }
+    }
+    write_report("$out/count.json", "$n")?
+    status
+}
