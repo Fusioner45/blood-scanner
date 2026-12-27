@@ -2,8 +2,10 @@
 namespace blood_scanner_list
 
 priv struct Trial {
+    additional: bool,
     checksum: str,
     installed: str,
+    failure: str,
     checked: str,
     flags: Vec<Json>,
     native: Json,
@@ -58,17 +60,22 @@ priv fn permission_words(line: str) -> Option<Vec<str>> {
     if value || out.is_empty() { .None } else { .Some(out) }
 }
 
-priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str) -> Trial needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
-    let t = Trial { checksum: "", installed: "failed", checked: "not-run", flags: [], native: .Null, deps: [] }
+priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str, other: str) -> Trial needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+    let t = Trial { additional: false, checksum: "", installed: "failed", failure: "resolve", checked: "not-run", flags: [], native: .Null, deps: [] }
     let first = "$base-first"
     let second = "$base-replay"
     if !trial_project(first)? || !trial_project(second)? { fail Unread { why: "install folders must be fresh" } }
     let args: Vec<str> = ["--json", "pkg", "add", if r.tag.is_empty() { "github:${r.repository}" } else { "github:${r.repository}@${r.tag}" }, "--name", p.name.clone()]
     if r.tag.is_empty() { args.push("--rev"); args.push(r.commit.clone()) }
     if !p.folder.is_empty() { args.push("--path"); args.push(p.folder.clone()) }
-    let .Some(answer) = run_blood(binary, first, args, [0, 3]) else { return t }
+    let .Some(answer) = run_blood(binary, first, args, [0, 1, 3]) else { return t }
     let v = try { std.json.Value.parse(answer)? } catch { _ => return t }
+    if text_at(v, "code") == .Some("error") {
+        if (text_at(v, "error") ?? "").contains("exceeds own caps ceiling") { t.failure = "capability-limit" }
+        return t
+    }
     if text_at(v, "code") == .Some("authority_required") {
+        t.failure = "permissions"
         let .Some(required) = items_of(value_at(v, "required")) else { return t }
         for issue in required {
             if text_at(issue, "name") != .Some(p.name.clone()) { continue }
@@ -77,10 +84,12 @@ priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str) -
         }
         if t.flags.is_empty() || run_blood(binary, first, args, [0]) is .None { return t }
     }
+    t.failure = "identity"
     let info = pkg_info(binary, first, p.name)
     let source = value_at(info, "source")
     let hash = text_at(source, "hash") ?? ""
     if !hash.starts_with("blake3:") || hash.len() != 71 || !is_hex(hash[7..].clone()) || text_at(source, "commit") != .Some(r.commit.clone()) { return t }
+    t.failure = "dependencies"
     t.checksum = hash.clone()
     t.native = Json.Bool((value_at(info, "allow_ffi").as_bool() ?? false) || text_at(info, "ffi_summary") is .Some(_))
     if items_of(value_at(info, "deps")) is .Some(deps) {
@@ -94,11 +103,22 @@ priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str) -
             t.deps.push(Json.Object([("name", text(name)), ("address", text(url)), ("tag", if text_at(child, "tag") is .Some(tag) { text(tag) } else { Json.Null }), ("commit", text(sha)), ("folder", text(text_at(child, "path") ?? ""))]))
         }
     }
+    t.failure = "replay"
     args.push("--hash")
     args.push(hash.clone())
     if run_blood(binary, second, args, [0]) is .None { return t }
     let pinned = value_at(pkg_info(binary, second, p.name), "source")
-    if text_at(pinned, "commit") != .Some(r.commit.clone()) || text_at(pinned, "hash") != .Some(hash) { return t }
+    if text_at(pinned, "commit") != .Some(r.commit.clone()) || text_at(pinned, "hash") != .Some(hash.clone()) { return t }
+    if !other.is_empty() {
+        t.additional = true
+        let fresh = "$base-additional"
+        if !trial_project(fresh)? { fail Unread { why: "additional install folder must be fresh" } }
+        if run_blood(other, fresh, args, [0]) is .None { return t }
+        let extra = value_at(pkg_info(other, fresh, p.name), "source")
+        if text_at(extra, "commit") != .Some(r.commit.clone()) || text_at(extra, "hash") != .Some(hash.clone()) { return t }
+        t.additional = false
+    }
+    t.failure = ""
     t.installed = "passed"
     t.checked = if run_blood(binary, second, ["check", "--all-errors"], [0]) is .Some(_) { "passed" } else { "failed" }
     t
@@ -108,7 +128,7 @@ priv fn release_gate(gate: str) -> str {
     if gate == "unknown" { "not-checked" } else { gate.clone() }
 }
 
-priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, report: str, blood: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unread } {
+priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, report: str, other: str, other_version: str, locked: Json) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unread } {
     let gate = "not-checked"
     let rules = blood_scanner.ruleset_digest()
     let digest = Json.Null
@@ -121,14 +141,14 @@ priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, r
         digest = text(rec.result_hash)
     }
     let trial = if p.program || gate == "blocked" {
-        Trial { checksum: "", installed: "not-run", checked: "not-run", flags: [], native: .Null, deps: [] }
-    } else { install_twice(r, p, binary, base)? }
+        Trial { additional: false, checksum: "", installed: "not-run", failure: "", checked: "not-run", flags: [], native: .Null, deps: [] }
+    } else { install_twice(r, p, binary, base, other)? }
     render(Json.Object([
         ("schema", text("blood-package-version.v1")), ("repository", text(r.repository)), ("folder", text(p.folder)), ("name", text(p.name)),
         ("kind", text(if p.program { "program" } else { "library" })), ("version", text(r.version)), ("tag", if r.tag.is_empty() { Json.Null } else { text(r.tag) }), ("commit", text(r.commit)),
         ("checksum", if trial.checksum.is_empty() { Json.Null } else { text(trial.checksum) }), ("cli_flags", Json.List(trial.flags)),
-        ("native", trial.native), ("dependencies", Json.List(trial.deps)), ("license", text("NOASSERTION")),
-        ("blood_version", text(blood)), ("install", text(trial.installed)), ("check", text(trial.checked)), ("scan", text(gate)),
+        ("native", trial.native), ("dependencies", Json.List(trial.deps)), ("locked_sources", locked.clone()), ("license", text("NOASSERTION")),
+        ("blood_version", text(if trial.additional { other_version.clone() } else { "0.0.25" })), ("install", text(trial.installed)), ("install_failure", if trial.failure.is_empty() { Json.Null } else { text(trial.failure) }), ("check", text(trial.checked)), ("scan", text(gate)),
         ("report_digest", digest), ("ruleset_digest", text(rules)), ("checked_at", text("${now_text()[..19]}Z"))
     ]))
 }

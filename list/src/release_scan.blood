@@ -64,7 +64,7 @@ priv fn binds_report(v: std.json.Value, repo: str, commit: str, folder: str) -> 
 }
 
 pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Usage, Unread } {
-    let opts = Options.parse(words, ["--index", "--plan", "--scanner", "--tool-commit", "--work-dir", "--output-dir", "--blood"], [])?
+    let opts = Options.parse(words, ["--index", "--plan", "--scanner", "--tool-commit", "--work-dir", "--output-dir", "--blood", "--also-blood", "--also-version"], [])?
     let work = opts.value("--work-dir") ?? ""
     let out = opts.value("--output-dir") ?? ""
     let scanner = opts.value("--scanner") ?? ""
@@ -75,6 +75,13 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
     let index = read_file(opts.value("--index") ?? "blood.json")?
     let version = alone(compiler, ["--version"], SCAN_LIMIT_NS, [0]) ?? ""
     if !version.starts_with("blood 0.0.25 ") { fail Unread { why: "release checks require Blood 0.0.25" } }
+    let other = opts.value("--also-blood") ?? ""
+    let other_version = opts.value("--also-version") ?? ""
+    if !other.is_empty() || !other_version.is_empty() {
+        if !other.starts_with("/") || !is_version(other_version) { fail Usage { why: "provide an absolute second compiler path and its version" } }
+        let actual = alone(other, ["--version"], SCAN_LIMIT_NS, [0]) ?? ""
+        if !actual.starts_with("blood $other_version ") { fail Unread { why: "second compiler version mismatch" } }
+    }
     let names = listing_names(index)?
     let plan = release_plan(opts.value("--plan") ?? "", index)?
     let (i, n): (u64, u64) = (0, 0)
@@ -89,6 +96,7 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
         }
         let choices = choose_packages(dir, r.commit)?
         let primary = main_folder(choices, names.get_cloned(r.repository.lower()) ?? r.target.repo.clone())
+        let locked = locked_sources(dir, r.commit, names)
         for p in choices {
             if !r.scoped.is_empty() && p.name != r.scoped { continue }
             if n >= MAX_FOLDERS { fail Unread { why: "release scan exceeds the folder limit" } }
@@ -97,7 +105,7 @@ pub fn versions_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
             if primary == .Some(p.folder.clone()) { write_report("$out/main-$n", "main")? }
             let state = scan_folder(row, scanner, dir, tool, report_file(out, n))?
             let report = if state == "scanned" { read_file(report_file(out, n))? } else { "" }
-            let record = check_install(r, p, compiler, "$work/install-$n", report, "0.0.25")?
+            let record = check_install(r, p, compiler, "$work/install-$n", report, other, other_version, locked)?
             if state == "too-large" { write_report("$out/oversize-$n", "too-large")? }
             write_report("$out/version-$n.json", record)?
             say("${r.repository} ${r.tag} ${p.name}: $state")

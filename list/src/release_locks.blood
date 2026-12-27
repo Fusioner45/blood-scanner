@@ -1,0 +1,27 @@
+/// Read only the repository's committed lock file. Never follow a checkout link.
+namespace blood_scanner_list
+
+priv fn locked_sources(dir: str, commit: str, listed: Map<str, str>) -> Json needs { std.sys.Process, std.sys.Env } {
+    let path = "package.lock"
+    let .Some(row) = alone("git", ["-C", dir.clone(), "ls-tree", "--format=%(objectmode) %(objectname) %(objectsize)", commit.clone(), "--", path], CLONE_LIMIT_NS, [0]) else { return Json.Null }
+    if row.len() < 49 || row.len() > 55 || !(row.starts_with("100644 ") || row.starts_with("100755 ")) { return Json.Null }
+    let oid = row[7..47].clone()
+    if !is_commit(oid) { return Json.Null }
+    let .Some(source) = alone("git", ["-C", dir.clone(), "cat-file", "blob", oid], CLONE_LIMIT_NS, [0]) else { return Json.Null }
+    let .Ok(entries) = try blood_scanner.read_lock(source) else { return Json.Null }
+    let out: Vec<Json> = []
+    let seen: Set<str> = Set.new()
+    for dep in entries {
+        if !is_commit(dep.commit) || (!dep.path.is_empty() && !is_folder(dep.path)) { continue }
+        let url = dep.url.lower()
+        if !url.starts_with("https://github.com/") { continue }
+        let repo = if url.ends_with(".git") { url[19..url.len() - 4].clone() } else { url[19..].clone() }
+        if listed.get_cloned(repo) is .None { continue }
+        let key = "$repo/${dep.path}"
+        if seen.contains(key) { continue }
+        seen.insert(key.clone())
+        if out.len() >= 128 { return Json.Null }
+        out.push(text(key))
+    }
+    Json.List(out)
+}
