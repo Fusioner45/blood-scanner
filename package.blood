@@ -1,5 +1,6 @@
 /// Static security scanner and trust scoring for Blood projects, as a library.
 /// Reads files under one folder. Never builds, runs or downloads the project it scans.
+/// See docs/releases/v0.12.2.md for package selection changes.
 Package {
     name: "blood_scanner"
     version: "0.12.2"
