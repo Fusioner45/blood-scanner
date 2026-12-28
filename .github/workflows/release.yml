@@ -205,6 +205,20 @@ jobs:
           test "$FILES" = 1
           [ "$PLATFORM" = Linux-ARM64 ] || grep -q 'skills/helper/SKILL.md' "$RUNNER_TEMP/hol-guard.md"
 
+  report-tag:
+    name: Request a scan of the published package
+    needs: [version, try]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Run the report workflow on the package tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh workflow run report-release.yml --ref "v$VERSION"
+
   promote:
     name: Make the Action the latest release
     needs: [version, try]

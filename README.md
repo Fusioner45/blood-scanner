@@ -131,6 +131,8 @@ On your own computer, the scanner downloads and starts nothing. Its report names
 
 ### Send your result to HOL
 
+For a listed package, include version tags in your workflow's push filters. A report from a tag such as `v1.2.3` asks HOL to check the release. HOL resolves the tag, scans the package and tests the install independently. The publisher's report cannot set the package result.
+
 Set `report_to_hol: true` and give the job `id-token: write`. After a push, the Action scans again as JSON and sends that report to hol.org: file paths, line numbers and findings, never file contents. It uses a short-lived GitHub token that names your repository and the digest of that one report, so there is no secret to store. Pull requests and private repositories are never sent, and a failed send does not fail your job.
 
 HOL shows it as "Reported by the project". It does not change HOL's own result.
