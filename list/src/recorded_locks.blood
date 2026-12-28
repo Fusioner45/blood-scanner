@@ -1,0 +1,75 @@
+/// Bind dependencies to the same commit as the scan. Never follow a link,
+/// consult a registry, or choose a newer tag for a missing revision.
+namespace blood_scanner_list
+
+priv fn committed_file(dir: str, commit: str, path: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let .Some(info) = alone("git", ["-C", dir.clone(), "ls-tree", "--format=%(objectmode) %(objectname) %(objectsize)", commit.clone(), "--", path.clone()], CLONE_LIMIT_NS, [0]) else { return .None }
+    let fields = info.trim().split(" ")
+    if fields.len() != 3 || (fields[0] != "100644" && fields[0] != "100755") || !is_commit(fields[1]) { return .None }
+    let size = try { fields[2].parse_u64()? } catch { _ => return .None }
+    if size > 262144 { return .None }
+    alone("git", ["-C", dir.clone(), "cat-file", "blob", fields[1].clone()], CLONE_LIMIT_NS, [0])
+}
+
+priv fn locked_row(name: str, repo: str, commit: str, folder: str, parent: str) -> Json fails { Unread } {
+    if !made_of(name, 1, 128, "._-", false) || (!parent.is_empty() && !made_of(parent, 1, 128, "._-", false)) ||
+        !is_repository(repo) || repo.len() > 140 || !is_commit(commit) || (!folder.is_empty() && !is_folder(folder)) {
+        fail Unread { why: "invalid dependency identity" }
+    }
+    Json.Object([("name", text(name)), ("repository", text(repo)), ("revision", text(commit)), ("folder", text(folder)), ("parent", text(parent))])
+}
+
+pub fn recorded_locks(dir: str, at: FolderScan, path: str) -> Json needs { std.sys.Process, std.sys.Env } {
+    let .Some(source) = committed_file(dir, at.commit, path) else { return .Null }
+    let .Ok(pkg) = try blood_scanner.read_manifest(path, source) else { return .Null }
+    let names: Vec<str> = []
+    let parents: Vec<str> = []
+    for d in pkg.deps {
+        if d.only_tests { continue }
+        if d.source is .Path || d.source is .Local || d.source is .Unknown { return .Null }
+        names.push(d.name.clone())
+        parents.push("")
+    }
+    if names.is_empty() { return Json.List([]) }
+    let local = if at.path.is_empty() { "package.lock" } else { "${at.path}/package.lock" }
+    let raw = committed_file(dir, at.commit, local)
+    if raw is .None && !at.path.is_empty() { raw = committed_file(dir, at.commit, "package.lock") }
+    let .Some(body) = raw else { return .Null }
+    let .Ok(lock) = try blood_scanner.read_lock(body) else { return .Null }
+    if lock.len() > 256 { return .Null }
+    let rows: Vec<Json> = []
+    let i: u64 = 0
+    while i < names.len() {
+        if names.len() > 128 { return .Null }
+        let name = names[i].clone()
+        let found = false
+        for dep in lock {
+            if dep.name != name { continue }
+            if found { return .Null }
+            found = true
+            let url = blood_scanner.plain_url(dep.url)
+            if !url.starts_with("github.com/") { return .Null }
+            let .Ok(row) = try locked_row(name, url[11..].clone(), dep.commit, dep.path, parents[i]) else { return .Null }
+            rows.push(row)
+            for child in dep.deps {
+                if !names.contains(child) { names.push(child.clone()); parents.push(name.clone()) }
+            }
+        }
+        if !found { return .Null }
+        i += 1
+    }
+    Json.List(rows)
+}
+
+pub fn checked_locks(item: std.json.Value) -> Json fails { Unread } {
+    let all = value_at(item, "locked")
+    if all is .Null { return .Null }
+    let .Some(items) = items_of(all) else { fail Unread { why: "invalid dependencies" } }
+    if items.len() > 128 { fail Unread { why: "too many dependencies" } }
+    let rows: Vec<Json> = []
+    for v in items {
+        rows.push(locked_row(text_at(v, "name") ?? "", text_at(v, "repository") ?? "", text_at(v, "revision") ?? "",
+            text_at(v, "folder") ?? "", text_at(v, "parent") ?? "")?)
+    }
+    Json.List(rows)
+}

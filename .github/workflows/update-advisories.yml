@@ -1,0 +1,55 @@
+name: Review published Blood advisories
+on:
+  schedule:
+    - cron: '37 8 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency: blood-advisories
+
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Compare the published notices with the reviewed list
+        id: notices
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp repos/anomalyco/blood/security-advisories > "$RUNNER_TEMP/notices"
+          jq -e --slurpfile existing blood-advisories.json '
+            [ .[][] | select(.state == "published") |
+              select(.ghsa_id | test("^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$")) |
+              {id: .ghsa_id, affected: .vulnerabilities[0].vulnerable_version_range,
+               fixed: .vulnerabilities[0].patched_versions, shape: "Review the published notice"} ] as $new |
+            ($existing[0] + $new) | unique_by(.id)
+          ' "$RUNNER_TEMP/notices" > "$RUNNER_TEMP/proposed"
+          cmp -s blood-advisories.json "$RUNNER_TEMP/proposed" || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Open one proposal
+        if: steps.notices.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          file=blood-advisories.json
+          branch=automation/blood-advisories-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          title="Review new Blood compiler notices"
+          open=$(gh pr list --search "in:title $title" --json headRefName --jq '[.[] | select(.headRefName | startswith("automation/blood-advisories-"))] | length')
+          [ "$open" = 0 ] || exit 0
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$(git rev-parse HEAD)" >/dev/null
+          gh api --method PUT "repos/$GH_REPO/contents/$file" -f branch="$branch" \
+            -f message="$title" -f sha="$(git rev-parse "HEAD:$file")" \
+            -f content="$(base64 -w0 "$RUNNER_TEMP/proposed")" >/dev/null
+          gh pr create --base "$BASE" --head "$branch" --title "$title" \
+            --body 'Check affected ranges and fixes against the [published notices](https://github.com/anomalyco/blood/security/advisories). Describe each project condition and update the compiler check before merging.'

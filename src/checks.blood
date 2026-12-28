@@ -522,6 +522,7 @@ pub fn run_checks(mut snap: Snapshot, first: FirstParty) -> Ledger fails { ScanF
     }
     out.rules_digest = pats.digest()
     let p = read_project(mut snap, mut out)
+    out.behaviors = inspect_behavior(mut snap, p)
     if snap.files.is_empty() {
         out.skip("HARDCODED_SECRET", "The project is empty.")
         out.skip("ENV_FILE_COMMITTED", "The project is empty.")

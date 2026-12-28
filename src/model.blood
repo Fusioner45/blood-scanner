@@ -2,7 +2,7 @@
 namespace blood_scanner
 
 pub const TOOL_NAME: str = "blood-scanner"
-pub const TOOL_VERSION: str = "0.12.2"
+pub const TOOL_VERSION: str = "0.13.0"
 
 @derive(std.Eq, std.Ord, Copy)
 pub enum Severity {
@@ -94,6 +94,7 @@ pub struct RuleResult {
 
 /// Collects findings and rule results while a scan runs.
 pub struct Ledger {
+    pub behaviors: Vec<Behavior> = [],
     /// Digest of the rule table and patterns in use.
     pub rules_digest: str = "",
     pub findings: Vec<Finding>,

@@ -33,12 +33,13 @@ pub enum GapReason {
     PackageStore,
     UnreadManifest,
     UnreadWorkflow,
+    BehaviorLimit,
 }
 
-pub const GAP_REASONS: [GapReason; 16] = [
+pub const GAP_REASONS: [GapReason; 17] = [
     .UnreadableFolder, .UnreadableFile, .DepthLimit, .FileLimit, .LargeSource, .LargeFile, .SourceNotText,
     .NotText, .Binary, .Link, .OutsideLink, .SpecialFile, .IgnoredFolder, .PackageStore, .UnreadManifest,
-    .UnreadWorkflow,
+    .UnreadWorkflow, .BehaviorLimit,
 ]
 
 pub fn GapReason.label(r: GapReason) -> str {
@@ -58,6 +59,7 @@ pub fn GapReason.label(r: GapReason) -> str {
         .IgnoredFolder => "ignored-folder",
         .PackageStore => "package-store",
         .UnreadManifest => "unread-manifest",
+        .BehaviorLimit => "behavior-limit",
         .UnreadWorkflow => "unread-workflow",
     }
 }
@@ -79,6 +81,7 @@ pub fn GapReason.meaning(r: GapReason) -> str {
         .IgnoredFolder => "In build and tool folders only Blood files are checked.",
         .PackageStore => "The `.blood` store and the `.git` folder are not scanned.",
         .UnreadManifest => "A package or workspace manifest could not be understood.",
+        .BehaviorLimit => "The scan reached a limit while following values.",
         .UnreadWorkflow => "A workflow file could not be understood.",
     }
 }
@@ -330,13 +333,32 @@ pub struct Limits {
 }
 
 priv struct Walk {
+    store_entries: u64 = 0,
     root: str,
     limits: Limits,
 }
 
 priv fn Walk.at(w: Walk, rel: str) -> str { if rel.is_empty() { w.root.clone() } else { "${w.root}/$rel" } }
 
-priv fn Walk.folder(w: Walk, rel: str, depth: u64, in_build: bool, mut snap: Snapshot) needs { std.sys.Fs } {
+/// Read only directory entries, never link targets or package cache contents.
+priv fn Walk.store_links(mut w: Walk, rel: str, depth: u64, mut snap: Snapshot) needs { std.sys.Fs } {
+    if depth > w.limits.depth { snap.gap(.DepthLimit, rel); return }
+    let listing = try { std.sys.Fs.list_lossless(w.at(rel))? } catch {
+        std.sys.IoError { .. } => { snap.gap(.UnreadableFolder, rel); return },
+    }
+    for e in listing.entries {
+        if w.store_entries >= w.limits.files { snap.gap(.FileLimit, rel); return }
+        w.store_entries += 1
+        let path = join_path(rel, e.name)
+        if e.kind is .Dir { w.store_links(path, depth + 1, mut snap) }
+        if e.kind is .Symlink {
+            snap.note("store-link", path, "")
+            snap.gap(.Link, path)
+        }
+    }
+}
+
+priv fn Walk.folder(mut w: Walk, rel: str, depth: u64, in_build: bool, mut snap: Snapshot) needs { std.sys.Fs } {
     if depth > w.limits.depth {
         snap.gap(.DepthLimit, rel)
         return
@@ -353,7 +375,10 @@ priv fn Walk.folder(w: Walk, rel: str, depth: u64, in_build: bool, mut snap: Sna
         match e.kind {
             .Dir => {
                 if e.name == ".git" || e.name == ".blood" {
-                    if e.name == ".blood" { snap.gap(.PackageStore, path) }
+                    if e.name == ".blood" {
+                        snap.gap(.PackageStore, path)
+                        w.store_links(path, depth + 1, mut snap)
+                    }
                 } else {
                     let build = in_build || is_build_folder(e.name)
                     if build && !in_build { snap.gap(.IgnoredFolder, path) }
@@ -478,7 +503,8 @@ pub fn collect_within(root: str, limits: Limits) -> Snapshot needs { std.sys.Fs 
     let _ = std.sys.Fs.list(base)?
     let snap = Snapshot.empty()
     snap.enclosing = find_enclosing(base)
-    Walk { root: base.clone(), limits: limits.clone() }.folder("", 0, false, mut snap)
+    let walk = Walk { root: base.clone(), limits: limits.clone() }
+    walk.folder("", 0, false, mut snap)
     for g in snap.gaps {
         if g.reason is .PackageStore { snap.store = store_state(base) }
     }

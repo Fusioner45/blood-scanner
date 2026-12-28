@@ -12,6 +12,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  fingerprint:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    steps:
+      - name: Read the previous UTC day's fingerprint
+        id: record
+        run: |
+          set -euo pipefail
+          url="https://hol.org/api/blood/recorded?run=$GITHUB_RUN_ID&fingerprint=daily"
+          curl --proto '=https' --max-time 60 -fsS "$url" -o record.json
+          day=$(jq -er .day record.json)
+          digest=$(jq -er .digest record.json)
+          [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: blood-record-${{ steps.record.outputs.day }}
+          subject-digest: ${{ steps.record.outputs.digest }}
+
   scan:
     if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
     runs-on: ubuntu-24.04
@@ -20,7 +45,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: scanner-release.json
+          sparse-checkout: |
+            scanner-release.json
+            hol-guard-release.json
           sparse-checkout-cone-mode: false
       - name: Verify released programs
         run: |
@@ -35,13 +62,36 @@ jobs:
             echo "$expected  $RUNNER_TEMP/$tool" | sha256sum -c -
             chmod +x "$RUNNER_TEMP/$tool"
           done
+      - name: Verify the optional Guard runtime
+        id: native
+        continue-on-error: true
+        env:
+          PIN: hol-guard-release.json
+          PLATFORM: Linux-X64
+        run: |
+          set -euo pipefail
+          tag=$(jq -er .tag "$PIN")
+          name=$(jq -er --arg p "$PLATFORM" '.wheels[$p].name' "$PIN")
+          sum=$(jq -er --arg p "$PLATFORM" '.wheels[$p].sha256' "$PIN")
+          work=$(mktemp -d "$RUNNER_TEMP/guard-native.XXXXXX")
+          curl --proto '=https' -fsSL --retry 2 --max-time 180 -o "$work/file.whl" "https://github.com/hashgraph-online/hol-guard/releases/download/$tag/$name"
+          echo "$sum  $work/file.whl" | shasum -a 256 -c -
+          unzip -p "$work/file.whl" codex_plugin_scanner/_native/hol-guard-runtime > "$work/runtime"
+          chmod +x "$work/runtime"
+          echo "version=${tag##*v}" >> "$GITHUB_OUTPUT"
+          echo "path=$work/runtime" >> "$GITHUB_OUTPUT"
       - name: Scan the recorded revisions
+        env:
+          RUNTIME: ${{ steps.native.outputs.path }}
+          VERSION: ${{ steps.native.outputs.version }}
         run: |
           set -euo pipefail
           list="$RUNNER_TEMP/blood-scanner-list"
           "$list" recorded plan --output-json "$RUNNER_TEMP/plan.json"
           mkdir "$RUNNER_TEMP/checkouts"
-          "$list" recorded scan --plan "$RUNNER_TEMP/plan.json" --scanner "$RUNNER_TEMP/blood-scanner" \
+          args=()
+          if [ -x "$RUNTIME" ] && "$list" --help 2>&1 | grep -q 'guard inspect'; then args=(--guard "$RUNTIME" --guard-version "$VERSION"); fi
+          "$list" recorded scan "${args[@]}" --plan "$RUNNER_TEMP/plan.json" --scanner "$RUNNER_TEMP/blood-scanner" \
             --work-dir "$RUNNER_TEMP/checkouts" --tool-commit "$(jq -er .commit scanner-release.json)" \
             --output-json "$RUNNER_TEMP/results.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

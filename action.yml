@@ -74,10 +74,8 @@ inputs:
     default: "true"
   agent_check:
     description: >-
-      auto or off. When the project has agent skills, plugins or tool server
-      settings, auto downloads HOL Guard, another HOL program, and adds what it
-      finds in them to the job summary. It never changes the score or the
-      result of the step, and sends nothing
+      auto or off. Auto uses HOL Guard to check project settings, literal shell
+      commands, skills and plugins locally. It never changes the score or job result.
     required: false
     default: "auto"
   upload_sarif:
@@ -128,6 +126,9 @@ outputs:
   agent_files:
     description: Number of agent skills, plugins and tool server settings, or empty when the scan could not run
     value: ${{ steps.scan.outputs.agent_files }}
+  guard_report:
+    description: Separate folder and command report on this runner, or empty if skipped
+    value: ${{ steps.inspect.outputs.report }}
   report_path:
     description: The file named by the output input, or empty
     value: ${{ steps.scan.outputs.report_path }}
@@ -161,14 +162,19 @@ runs:
     # Only read, never run. A folder that the base commit does not have is left out.
     - name: Get the base commit
       id: base
-      if: inputs.compare_with_base == 'true' && startsWith(github.event_name, 'pull_request')
+      if: inputs.compare_with_base == 'true' && (startsWith(github.event_name, 'pull_request') || startsWith(github.ref, 'refs/tags/'))
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         BASE: ${{ github.event.pull_request.base.sha }}
         PLUGIN_DIR: ${{ inputs.plugin_dir }}
       run: |
-        set -euo pipefail
+        set -euo pipefail; if [ -z "$BASE" ]; then
+          # Resolve from local history without evaluating any tag as a shell command.
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null) || exit 0
+          BASE=$(git rev-parse --verify --end-of-options "refs/tags/$tag^{commit}") || exit 0
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 0
+        fi
         there=$(mktemp -d "$RUNNER_TEMP/blood-base.XXXXXX")
         printf 'Authorization: Bearer %s' "$GH_TOKEN" | curl --proto '=https' -fsSL --retry 3 -H @- -o "$there.tar.gz" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$BASE"
         tar -xzf "$there.tar.gz" -C "$there" --strip-components 1
@@ -218,6 +224,61 @@ runs:
         if [ -n "$id" ]; then to=(-X PATCH "$issues/comments/$id"); else to=("$issues/$NUMBER/comments"); fi
         jq -Rs '{body: .}' "$file" > "$file.json"
         api -o /dev/null --data-binary "@$file.json" "${to[@]}" || echo "::warning::The comment was not saved. pr_comment needs the job permission pull-requests: write"
+
+    - name: Verify the Guard runtime
+      id: native
+      if: "!cancelled() && inputs.agent_check == 'auto' && steps.scan.outputs.guard_needed == 'true'"
+      continue-on-error: true
+      shell: bash
+      env:
+        PIN: ${{ github.action_path }}/hol-guard-release.json
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        tag=$(jq -er .tag "$PIN")
+        name=$(jq -er --arg p "$PLATFORM" '.wheels[$p].name' "$PIN")
+        sum=$(jq -er --arg p "$PLATFORM" '.wheels[$p].sha256' "$PIN")
+        work=$(mktemp -d "$RUNNER_TEMP/guard-native.XXXXXX")
+        curl --proto '=https' -fsSL --retry 2 --max-time 180 -o "$work/file.whl" "https://github.com/hashgraph-online/hol-guard/releases/download/$tag/$name"
+        echo "$sum  $work/file.whl" | shasum -a 256 -c -
+        unzip -p "$work/file.whl" codex_plugin_scanner/_native/hol-guard-runtime > "$work/runtime"
+        chmod +x "$work/runtime"
+        echo "version=${tag##*v}" >> "$GITHUB_OUTPUT"
+        echo "path=$work/runtime" >> "$GITHUB_OUTPUT"
+
+    - name: Check the folder and literal commands
+      id: inspect
+      if: "!cancelled() && steps.native.outputs.path != ''"
+      continue-on-error: true
+      shell: bash
+      env:
+        RELEASE: ${{ github.action_path }}/scanner-release.json
+        PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        RUNTIME: ${{ steps.native.outputs.path }}
+        VERSION: ${{ steps.native.outputs.version }}
+        DIR: ${{ inputs.plugin_dir }}
+        SUMMARY: ${{ inputs.write_step_summary }}
+      run: |
+        set -euo pipefail
+        folder=$(cd -- "$DIR" && pwd -P)
+        work=$(mktemp -d "$RUNNER_TEMP/guard-check.XXXXXX")
+        file=$(jq -er --arg p "$PLATFORM" '.files[$p].name | sub("^blood-scanner-"; "blood-scanner-list-")' "$RELEASE")
+        curl --proto '=https' -fsSL --retry 2 -o "$work/list" "https://github.com/hashgraph-online/blood-scanner/releases/download/v$(jq -er .version "$RELEASE")/$file"
+        echo "$(jq -er --arg p "$PLATFORM" '.files[$p].listSha256' "$RELEASE")  $work/list" | shasum -a 256 -c -
+        chmod +x "$work/list" && mkdir "$work/home"
+        env -i "$work/list" guard inspect --root "$folder" --work-dir "$work/home" --guard "$RUNTIME" --guard-version "$VERSION" > "$work/report"
+        echo "report=$work/report" >> "$GITHUB_OUTPUT"
+        cat "$work/report"
+        [ "$SUMMARY" != true ] || cat "$work/report" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Report skipped Guard check
+      if: "!cancelled() && steps.inspect.outcome != 'success'"
+      shell: bash
+      env:
+        SUMMARY: ${{ inputs.write_step_summary }}
+      run: |
+        echo 'Guard was not used for folder and command checks.'
+        [ "$SUMMARY" != true ] || echo 'Guard was not used for folder and command checks.' >> "$GITHUB_STEP_SUMMARY"
 
     # Only when the scan found agent files. These two steps report and never fail the job.
     - name: Get HOL Guard for the agent files

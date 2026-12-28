@@ -9,5 +9,19 @@
       "name": "hol-guard-core-3.64.0a26-aarch64-apple-darwin",
       "sha256": "b03dd55ee4bfe032e5a5a68dfc39bdbff9ff3504da57dc3faebb619d82ceacc3"
     }
+  },
+  "wheels": {
+    "Linux-X64": {
+      "name": "hol_guard-3.64.0a26-py3-none-manylinux_2_17_x86_64.whl",
+      "sha256": "5bbcb0397594cc9d49f859ada45dad139ff36e56bac99006db28206d831b8796"
+    },
+    "Linux-ARM64": {
+      "name": "hol_guard-3.64.0a26-py3-none-manylinux_2_17_aarch64.whl",
+      "sha256": "e3446cc3680d60be2da4a82f87087f6c6627e0dfa1f8f01599b07e038cc6fd89"
+    },
+    "macOS-ARM64": {
+      "name": "hol_guard-3.64.0a26-py3-none-macosx_11_0_arm64.whl",
+      "sha256": "8913dfa090537b21189223c64a9bf9ad7c8ea739c624e5e6e4efdc4438b53e6d"
+    }
   }
 }

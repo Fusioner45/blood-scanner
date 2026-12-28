@@ -37,6 +37,7 @@ pub struct Policy {
 }
 
 pub struct Report {
+    pub behaviors: Vec<Behavior>,
     pub options: ScanOptions,
     pub tree_digest: str,
     /// Covers the rule table and every pattern.
@@ -83,7 +84,7 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
         first.on = true
     }
     let ledger = run_checks(mut snap, first)?
-    let Ledger { findings, results, malformed, toolchain, rules_digest, inventory } = ledger
+    let Ledger { findings, results, malformed, toolchain, rules_digest, inventory, behaviors } = ledger
     order_findings(mut findings, snap.map_key())
     let complete = snap.complete()
     let narrow = malformed > 0
@@ -92,12 +93,14 @@ pub fn scan_snapshot(move snap: Snapshot, options: ScanOptions) -> Report fails 
     }
     snap.gaps.sort_by_key(|g| g.reason.label())
     let decision = decide(results, findings, complete, narrow, options.profile.unmet(results))
+    apply_behavior(mut decision, behaviors)
     let notes: Vec<str> = []
     if snap.file("blood-resource.json") is .Some(file) {
         if (try resource.read_document(file.text)) is .Ok(doc) { notes = package_notes(doc, inventory) }
     }
     if malformed > 0 { decision.reasons.push("$malformed Blood file(s) did not follow the language's quoting rules. All their text was treated as code.") }
     Report {
+        behaviors,
         package_notes: notes,
         options: options.clone(), tree_digest: snap.tree_digest.clone(), rules_digest, toolchain, decision, results, findings,
         files_seen: snap.files_seen, files_checked: snap.files.len(), gaps: snap.gaps, complete, policy: .None, inventory, changes: .None,
@@ -121,6 +124,13 @@ pub fn Report.accept(mut r: Report, text: str, from_project: bool) fails { Suppr
 /// Records which powers are new compared with `base`. The score does not change. New native code
 /// needs a review.
 pub fn Report.compare(mut r: Report, base: Report) {
+    for b in mut r.behaviors {
+        b.is_new = base.complete
+        for old in base.behaviors {
+            if old.kind == b.kind && old.file == b.file && old.destination_file == b.destination_file && old.setting == b.setting { b.is_new = false }
+        }
+        if b.is_new && !b.review && r.decision.gate is .Clear { r.decision.gate = .Review }
+    }
     let changes = compare_powers(r.inventory, base.inventory, base.tree_digest, r.complete && base.complete)
     if changes.new_native() {
         r.decision.reasons.push("Native code is new since the version this was compared with.")
@@ -151,7 +161,9 @@ pub fn Report.local_decision(r: Report) -> Decision {
         let outcome = if res.outcome is .Failed && !still { Outcome.Passed } else { res.outcome }
         results.push(RuleResult { rule_id: res.rule_id.clone(), outcome, why: res.why.clone() })
     }
-    decide(results, open, r.complete, false, r.options.profile.unmet(results))
+    let d = decide(results, open, r.complete, false, r.options.profile.unmet(results))
+    apply_behavior(mut d, r.behaviors)
+    d
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, by the days-to-civil method.

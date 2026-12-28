@@ -2,6 +2,7 @@
 namespace blood_scanner_list
 
 priv struct Trial {
+    dependency_free: bool = false,
     additional: bool,
     checksum: str,
     installed: str,
@@ -93,6 +94,7 @@ priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str, o
     t.checksum = hash.clone()
     t.native = Json.Bool((value_at(info, "allow_ffi").as_bool() ?? false) || text_at(info, "ffi_summary") is .Some(_))
     if items_of(value_at(info, "deps")) is .Some(deps) {
+        t.dependency_free = deps.is_empty()
         if deps.len() > 128 { return t }
         for dep in deps {
             let .Str(name) = dep else { continue }
@@ -107,7 +109,12 @@ priv fn install_twice(r: PlannedTag, p: PackageChoice, binary: str, base: str, o
     args.push("--hash")
     args.push(hash.clone())
     if run_blood(binary, second, args, [0]) is .None { return t }
-    let pinned = value_at(pkg_info(binary, second, p.name), "source")
+    let replay = pkg_info(binary, second, p.name)
+    let pinned = value_at(replay, "source")
+    t.dependency_free = t.dependency_free && match items_of(value_at(replay, "deps")) {
+        .Some(deps) => deps.is_empty(),
+        .None => false,
+    }
     if text_at(pinned, "commit") != .Some(r.commit.clone()) || text_at(pinned, "hash") != .Some(hash.clone()) { return t }
     if !other.is_empty() {
         t.additional = true
@@ -147,6 +154,7 @@ priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, r
         ("schema", text("blood-package-version.v1")), ("repository", text(r.repository)), ("folder", text(p.folder)), ("name", text(p.name)),
         ("kind", text(if p.program { "program" } else { "library" })), ("version", text(r.version)), ("tag", if r.tag.is_empty() { Json.Null } else { text(r.tag) }), ("commit", text(r.commit)),
         ("checksum", if trial.checksum.is_empty() { Json.Null } else { text(trial.checksum) }), ("cli_flags", Json.List(trial.flags)),
+        ("dependency_free", Json.Bool(trial.installed == "passed" && trial.dependency_free)),
         ("native", trial.native), ("dependencies", Json.List(trial.deps)), ("locked_sources", locked.clone()), ("license", text("NOASSERTION")),
         ("blood_version", text(if trial.additional { other_version.clone() } else { "0.0.25" })), ("install", text(trial.installed)), ("install_failure", if trial.failure.is_empty() { Json.Null } else { text(trial.failure) }), ("check", text(trial.checked)), ("scan", text(gate)),
         ("report_digest", digest), ("ruleset_digest", text(rules)), ("checked_at", text("${now_text()[..19]}Z"))
