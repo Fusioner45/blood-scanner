@@ -88,18 +88,27 @@ pub fn listing_link(t: Target) -> str { "$REGISTRY_PAGE/repository/${t.owner}/${
 
 pub fn claim_link(t: Target) -> str { "$CLAIM_PAGE?repository=${t.owner}/${t.repo}&$CAMPAIGN" }
 
-/// The words of an announcement file: `{"until": "2027-01-13T19:00:00Z", "text": "..."}`. `None` once
-/// `until` has passed.
+/// The words of an announcement file: `{"until": "2027-01-13T19:00:00Z", "text": "..."}`, or
+/// `{"phases": [...]}` with several of these, earliest end first. The first one that has not
+/// ended counts. `None` once all have ended.
 pub fn announcement_text(body: str, now: str) -> Option<str> fails { Unread } {
     let v = try { std.json.Value.parse(body)? } catch { _ => fail Unread { why: "the announcement file is not JSON" } }
-    let until = text_at(v, "until") ?? ""
-    if until.len() != 20 || !until.ends_with("Z") || until.byte(10) != 'T' || !is_date(until[..10].clone()) {
-        fail Unread { why: "the announcement needs an end such as 2027-01-13T19:00:00Z" }
+    let phases = items_of(value_at(v, "phases")) ?? [v]
+    if phases.is_empty() { fail Unread { why: "the announcement has no phases" } }
+    let current: Option<str> = .None
+    let last = ""
+    for phase in phases {
+        let until = text_at(phase, "until") ?? ""
+        if until.len() != 20 || !until.ends_with("Z") || until.byte(10) != 'T' || !is_date(until[..10].clone()) {
+            fail Unread { why: "the announcement needs an end such as 2027-01-13T19:00:00Z" }
+        }
+        if until <= last { fail Unread { why: "the phases of the announcement are not in order" } }
+        last = until.clone()
+        let words = std.text.trim(text_at(phase, "text") ?? "").clone()
+        if words.is_empty() { fail Unread { why: "the announcement has no text" } }
+        if current is .None && now[..19].clone() < until[..19].clone() { current = .Some(words) }
     }
-    let words = std.text.trim(text_at(v, "text") ?? "").clone()
-    if words.is_empty() { fail Unread { why: "the announcement has no text" } }
-    if now[..19].clone() >= until[..19].clone() { return .None }
-    .Some(words)
+    current
 }
 
 /// The words of the comment.
@@ -125,10 +134,10 @@ pub fn claim_body(author: str, targets: Vec<Target>, announcement: str) -> str {
     out.push("### How to claim\n\n")
     for t in targets { out.push("- [Verify ownership of `${t.owner}/${t.repo}`](${claim_link(t)})\n") }
     out.push("\nOpen your link and choose **\"Sign in with GitHub\"**, using the GitHub account that maintains the repository. HOL requests only `read:user` and `user:email`. It does not request write access to your repositories.\n\n")
+    if !announcement.is_empty() { out.push("---\n\n$announcement\n\n---\n\n") }
     out.push("A claim is free. It says who maintains the project and does not change its scan result. Already claimed it? The same link shows what you can set up next.\n\n")
     out.push("Verified owners can also try [HOL Guard]($GUARD_PAGE), which asks before your coding agent runs something destructive: 7 days of HOL Gold, free and without a card, after your first local check. HOL Guard is a HOL product with a free plan.\n\n")
     out.push("If you have any questions, feel free to ask here or reach out at support@hol.org.\n")
-    if !announcement.is_empty() { out.push("\n$announcement\n") }
     out
 }
 

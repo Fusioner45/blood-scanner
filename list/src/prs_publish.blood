@@ -82,26 +82,22 @@ pub fn event_verdict() -> Option<Verdict> needs { std.sys.Env } {
 }
 
 pub fn comment_body(v: Verdict, repository: str, run_url: str) -> str {
-    let verdict = if v.passed { "passed" } else { "failed" }
     let noun = if v.entries == 1 { "entry" } else { "entries" }
-    let out = "$COMMENT_MARKER\n### Blood contribution gate: $verdict\n\n"
-    out.push("Trusted catalog validation inspected this pull request's README as data only and found ${v.entries} added or materially changed $noun.\n\n")
     if v.passed {
-        out.push("Catalog structure, entry format, duplicate detection, section placement, URL policy, and alphabetical inputs passed offline validation.\n")
-    } else {
-        out.push("Please correct the catalog findings below; the status remains failing until a trusted rerun passes.\n\n")
-        let shown: u64 = 0
-        for r in v.reasons {
-            if shown == MAX_REASONS_SHOWN { break }
-            // As code, so that a name in the list cannot link anywhere or notify a person.
-            out.push("- `${plain_line(r, 420)}`\n")
-            shown += 1
-        }
-        if v.reasons.len() > shown { out.push("- plus ${v.reasons.len() - shown} additional finding(s)\n") }
-        if v.reasons.is_empty() { out.push("- The validation report did not include a specific finding; inspect the workflow log.\n") }
+        return "$COMMENT_MARKER\n**✅ List entry check passed:** ${v.entries} added or changed $noun. [Workflow run]($run_url)"
     }
-    out.push("\nThis automation never checks out or executes pull-request code. It validates markdown structure and policy offline; reachability is covered separately by the scheduled link audit.\n")
-    out.push("See [CONTRIBUTING.md](https://github.com/$repository/blob/HEAD/CONTRIBUTING.md) and the [workflow run]($run_url).")
+    let out = "$COMMENT_MARKER\n### ❌ List entry check failed\n\n"
+    out.push("Please correct the findings below. The check runs again when you push.\n\n")
+    let shown: u64 = 0
+    for r in v.reasons {
+        if shown == MAX_REASONS_SHOWN { break }
+        // As code, so that a name in the list cannot link anywhere or notify a person.
+        out.push("- `${plain_line(r, 420)}`\n")
+        shown += 1
+    }
+    if v.reasons.len() > shown { out.push("- plus ${v.reasons.len() - shown} additional finding(s)\n") }
+    if v.reasons.is_empty() { out.push("- The validation report did not include a specific finding; inspect the workflow log.\n") }
+    out.push("\nSee [CONTRIBUTING.md](https://github.com/$repository/blob/HEAD/CONTRIBUTING.md) and the [workflow run]($run_url). The check reads the README as text and never runs code from a pull request.")
     first_chars(out, MAX_COMMENT_CHARS)
 }
 
@@ -170,7 +166,7 @@ priv fn publish_one(repository: str, v: Verdict, run_url: str, dry_run: bool) ne
     if !is_current(repository, v.number, v.head_sha)? { return }
     let state = if v.passed { "success" } else { "failure" }
     put_status(repository, v.number, v.head_sha, GATE_CONTEXT, state, "Catalog contribution requirements ${if v.passed { "passed" } else { "failed" }}", run_url, dry_run)?
-    put_comment(repository, v.number, COMMENT_MARKER, "contribution", comment_body(v, repository, run_url), v.passed && v.entries == 0, dry_run)?
+    put_part(repository, v.number, COMMENT_MARKER, "contribution", comment_body(v, repository, run_url), v.passed && v.entries == 0, dry_run)?
 }
 
 /// Writing to GitHub is left to the workflow; a person runs with `--dry-run`.

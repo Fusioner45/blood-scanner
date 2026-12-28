@@ -209,7 +209,8 @@ test "a comment for many projects still fits" {
         many.push(p)
     }
     let said = scan_comment(pull_of(many, 0), WORKFLOW, RUN)
-    assert said.len() < 65_000 && said.contains("do not fit here") && said.contains("Workflow run")
+    // The other parts of the comment take at most 12,000.
+    assert said.len() < 53_000 && said.contains("do not fit here") && said.contains("Workflow run")
 }
 
 fn state(projects: Vec<ProjectScan>, left_out: u64) -> str {

@@ -42,7 +42,9 @@ layer FakeGitHub(how: str): std.sys.Process {
         let write = cmd.args[2] != "GET"
         let head_list = readme("Official", [row("Alpha"), row("Beta")], true)
         let body = if write {
-            if !path.ends_with("/statuses/$HEAD") && path != "/repos/owner/list/issues/7/comments" && path != "/repos/owner/list/issues/comments/5" { return bad }
+            if !path.ends_with("/statuses/$HEAD") && path != "/repos/owner/list/issues/7/comments" && path != "/repos/owner/list/issues/comments/5" && line != "api --method DELETE /repos/owner/list/issues/comments/6" { return bad }
+            // Both parts have to be in the comment that stays.
+            if has(how, "apart") && cmd.args[2] == "PATCH" && !line.contains("scan words") { return bad }
             "{}"
         } else if path.starts_with("/repos/owner/list/pulls?state=open") {
             if has(how, "bot") { "[${pull_json(7, "helper[bot]", "Bot", HEAD)}]" } else { "[${pull_json(7, "Person", "User", HEAD)}]" }
@@ -61,6 +63,7 @@ layer FakeGitHub(how: str): std.sys.Process {
             if has(how, "set") { "[{\"context\":\"Other\",\"state\":\"failure\"},{\"context\":\"$GATE_CONTEXT\",\"state\":\"success\",\"description\":\"Catalog contribution requirements passed\"},{\"context\":\"$STAR_CONTEXT\",\"state\":\"success\",\"description\":\"Pull request author stars both repositories\"}]" } else { "[]" }
         } else if path.contains("/issues/7/comments") {
             if has(how, "planted") { "[{\"id\":4,\"user\":{\"login\":\"Person\"},\"body\":\"$COMMENT_MARKER\"}]" }
+            else if has(how, "apart") { "[{\"id\":5,\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"$COMMENT_MARKER old\"},{\"id\":6,\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"$SCAN_MARKER scan words\"},{\"id\":8,\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"$CLAIM_MARKER claim words\"}]" }
             else if has(how, "ours") { "[{\"id\":4,\"user\":{\"login\":\"Person\"},\"body\":\"$COMMENT_MARKER\"},{\"id\":5,\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"$COMMENT_MARKER old\"}]" }
             else { "[]" }
         } else if path.contains("/stargazers") {
@@ -197,6 +200,23 @@ test "a result is published once" {
     assert again.contains("Unchanged $GATE_CONTEXT") && again.contains("Updated contribution comment")
     let (_, planted) = told("planted", pass, words[..])
     assert planted.contains("Created contribution comment")
+    // Comment 6 goes into comment 5. The stand-in refuses every other change.
+    let (merged, one) = told("apart", pass, words[..])
+    assert merged == 0 && one.contains("Updated contribution comment")
+}
+
+test "each check changes only its own part of the comment" {
+    let gate = "$COMMENT_MARKER\ngate"
+    let scan = "$SCAN_MARKER\nscan"
+    let guide = "$GUIDE_MARKER\nguide"
+    let none: Vec<str> = []
+    assert with_part(none, SCAN_MARKER, "$scan\n") == scan
+    assert with_part([scan.clone()], COMMENT_MARKER, gate) == "$gate\n\n$scan"
+    // One comment for each part, as older versions left them.
+    let all = with_part([gate.clone(), scan.clone()], GUIDE_MARKER, guide)
+    assert all == "$gate\n\n$scan\n\n$guide"
+    assert with_part([all.clone()], SCAN_MARKER, "$SCAN_MARKER\nnew") == "$gate\n\n$SCAN_MARKER\nnew\n\n$guide"
+    assert part_of(all, SCAN_MARKER) == scan && part_of(gate, SCAN_MARKER) == ""
 }
 
 test "a result for an older commit is not published" {

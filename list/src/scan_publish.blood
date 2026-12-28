@@ -60,7 +60,7 @@ priv fn publish_scan(repository: str, p: PullScan, workflow: str, run_url: str, 
     if !is_current(repository, p.number, p.head_sha)? { return }
     let (state, words) = scan_status(p)
     put_status(repository, p.number, p.head_sha, SCAN_CONTEXT, state, words, run_url, dry_run)?
-    put_comment(repository, p.number, SCAN_MARKER, "scan", scan_comment(p, workflow, run_url), p.projects.is_empty(), dry_run)?
+    put_part(repository, p.number, SCAN_MARKER, "scan", scan_comment(p, workflow, run_url), p.projects.is_empty(), dry_run)?
 }
 
 pub fn projects_publish(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { Usage, Unread } {
@@ -81,7 +81,7 @@ pub fn projects_publish(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
             try {
                 if is_current(repository, v.number, v.head_sha)? {
                     put_status(repository, v.number, v.head_sha, SCAN_CONTEXT, "failure", "The scan gave no result", run_url, dry_run)?
-                    put_comment(repository, v.number, SCAN_MARKER, "scan", "$SCAN_MARKER\n### Project scan\n\nThe scan gave no result for the latest commit. See the [workflow run]($run_url).", false, dry_run)?
+                    put_part(repository, v.number, SCAN_MARKER, "scan", "$SCAN_MARKER\n### Project scan\n\nThe scan gave no result for the latest commit. See the [workflow run]($run_url).", false, dry_run)?
                 }
             } catch { NoAnswer { why } => fail Unread { why } }
             return 1
