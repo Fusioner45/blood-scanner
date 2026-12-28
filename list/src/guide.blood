@@ -98,7 +98,7 @@ priv fn send_one(repository: str, pull: std.json.Value, dry_run: bool) needs { s
         say("Skipped PR #$number: it already has the guide")
         return
     }
-    put_comment(repository, number, GUIDE_MARKER, "guide", guide_body(author, added_targets(readme_patch(repository, number)?)), false, dry_run)?
+    put_part(repository, number, GUIDE_MARKER, "guide", guide_body(author, added_targets(readme_patch(repository, number)?)), false, dry_run)?
 }
 
 /// The pull requests to look at: the one asked for, or every open one. The text is read again

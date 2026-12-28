@@ -146,6 +146,8 @@ priv fn call(method: str, path: str, fields: Vec<(str, str)>) -> std.json.Value 
     if ran.timed_out { fail NoAnswer { why: "$what failed: no answer in time" } }
     if !(ran.status is .Code { code: 0 }) { fail NoAnswer { why: "$what failed: ${status_in(ran.stderr)}" } }
     if ran.stdout.len() > MAX_ANSWER_BYTES { fail NoAnswer { why: "$what exceeded $MAX_ANSWER_BYTES bytes" } }
+    // A removed comment is answered without a body.
+    if method == "DELETE" { return std.json.Value.Null }
     try { std.json.Value.parse(ran.stdout)? } catch { _ => fail NoAnswer { why: "$what returned invalid JSON" } }
 }
 

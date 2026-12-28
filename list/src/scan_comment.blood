@@ -13,8 +13,9 @@ const SCANNER_ACTION: str = "- uses: hashgraph-online/blood-scanner@"
 const MAX_RULES_SHOWN: u64 = 20
 /// A place that may hold a live key is not pointed out in public.
 const KEPT_BACK: str = "HARDCODED_SECRET"
-/// GitHub takes 65,536 characters. Details stop well before that; the table is always whole.
-const MAX_DETAILS: u64 = 40_000
+/// GitHub takes 65,536 characters for the whole comment, with the parts of the other checks.
+/// Details stop well before that; the table is always whole.
+const MAX_DETAILS: u64 = 28_000
 /// Projects named one by one in the last steps.
 const MAX_LINKS: u64 = 5
 

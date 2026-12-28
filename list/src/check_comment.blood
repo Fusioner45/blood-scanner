@@ -1,0 +1,95 @@
+/// The one comment that holds everything the checks say on a pull request. Each check runs in
+/// its own workflow and owns one part, which starts at its marker. A check replaces its own part
+/// and leaves the others as they are.
+namespace blood_scanner_list
+
+/// The order the parts are shown in.
+const CHECK_PARTS: [str; 3] = [COMMENT_MARKER, SCAN_MARKER, GUIDE_MARKER]
+/// Another check can write at the same moment, so each write is read back.
+const MAX_TRIES: u64 = 3
+
+/// The part of a comment that starts at `marker`, up to the next part. Empty when it has none.
+pub fn part_of(body: str, marker: str) -> str {
+    let from = try { body.find(marker)? } catch { _ => return "" }
+    let end = body.len()
+    for other in CHECK_PARTS {
+        let at = try { body.find(other)? } catch { _ => continue }
+        if at > from && at < end { end = at }
+    }
+    std.text.trim(body[from..end]).clone()
+}
+
+/// The comment with one part replaced. The other parts come from the newest comment that has them.
+pub fn with_part(bodies: Vec<str>, marker: str, words: str) -> str {
+    let out: Vec<str> = []
+    for part in CHECK_PARTS {
+        let kept = if part == marker { std.text.trim(words).clone() } else { "" }
+        if part != marker {
+            for body in bodies {
+                let found = part_of(body, part)
+                if !found.is_empty() { kept = found }
+            }
+        }
+        if !kept.is_empty() { out.push(kept) }
+    }
+    std.text.join(out, "\n\n")
+}
+
+/// Our comments that hold a part, oldest first. Older versions wrote one comment for each part.
+priv fn check_comments(repository: str, number: u64) -> Vec<(u64, str)> needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    let out: Vec<(u64, str)> = []
+    for item in github_list("/repos/$repository/issues/$number/comments", 10)? {
+        if text_at(value_at(item, "user"), "login") != Option.Some(COMMENT_AUTHOR) { continue }
+        let body = text_at(item, "body") ?? ""
+        let ours = false
+        for part in CHECK_PARTS { if body.starts_with(part) { ours = true } }
+        if !ours { continue }
+        if number_at(item, "id") is .Some(id) { out.push((id, body)) }
+    }
+    out
+}
+
+/// Removes a comment whose parts are now in the first one. Another check may have been faster.
+priv fn drop_comment(repository: str, id: u64) needs { std.sys.Process, std.sys.Env } fails { NoAnswer } {
+    try { github_send("DELETE", "/repos/$repository/issues/comments/$id", [])? } catch {
+        NoAnswer { why } => { if !why.contains("HTTP 404") { fail NoAnswer { why } } },
+    }
+}
+
+/// Writes one part of the comment. `quiet` means there is nothing to say, so only a part that
+/// already exists is brought up to date.
+pub fn put_part(repository: str, number: u64, marker: str, what: str, words: str, quiet: bool, dry_run: bool) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { NoAnswer } {
+    let done = ""
+    for _ in 0..MAX_TRIES {
+        let found = check_comments(repository, number)?
+        let bodies: Vec<str> = []
+        let had = false
+        for c in found {
+            bodies.push(c.1.clone())
+            if !part_of(c.1, marker).is_empty() { had = true }
+        }
+        if quiet && !had {
+            say("Skipped $what comment for PR #$number: passing non-catalog pull request")
+            return
+        }
+        let whole = with_part(bodies, marker, words)
+        if found.len() == 1 && found[0].1 == whole {
+            say("${if done.is_empty() { "Unchanged" } else { done }} $what comment for PR #$number")
+            return
+        }
+        if dry_run {
+            say("Dry run: would ${if had { "update" } else { "create" }} the $what comment for PR #$number")
+            return
+        }
+        if done.is_empty() { done = if had { "Updated" } else { "Created" } }
+        if found.is_empty() {
+            github_send("POST", "/repos/$repository/issues/$number/comments", [("body", whole)])?
+            // The list can lag behind. Without the new comment in it, a second try would post twice.
+            if check_comments(repository, number)?.is_empty() { break }
+            continue
+        }
+        if found[0].1 != whole { github_send("PATCH", "/repos/$repository/issues/comments/${found[0].0}", [("body", whole)])? }
+        for i in 1..found.len() { drop_comment(repository, found[i].0)? }
+    }
+    say("$done $what comment for PR #$number")
+}

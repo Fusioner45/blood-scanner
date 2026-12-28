@@ -112,18 +112,36 @@ test "the notice links the project and speaks to its owner" {
     assert both.contains("`acme/two`")
 }
 
-test "an announcement closes the notice until it ends" {
+/// The announcement at a time, or `none`, or `refused`.
+fn announced(body: str, now: str) -> str {
+    try { announcement_text(body, now)? ?? "none" } catch { _ => "refused" }
+}
+
+test "an announcement follows the claim link until it ends" {
     let news = "{\"until\":\"2027-01-13T19:00:00Z\",\"text\":\" **Event:** join us \"}"
-    let before: Option<str> = try { announcement_text(news, "2027-01-13T18:59:59Z")? } catch { _ => .None }
-    assert before == Option.Some("**Event:** join us")
-    let after: Option<str> = try { announcement_text(news, "2027-01-13T19:00:00Z")? } catch { _ => Option.Some("refused") }
-    assert after is .None
-    for bad in ["", "[]", "{\"text\":\"x\"}", "{\"until\":\"2027-01-13\",\"text\":\"x\"}", "{\"until\":\"2027-01-13T19:00:00Z\"}"] {
-        assert (try announcement_text(bad, "2027-01-01T00:00:00Z")) is .Err(_)
+    assert announced(news, "2027-01-13T18:59:59Z") == "**Event:** join us"
+    assert announced(news, "2027-01-13T19:00:00Z") == "none"
+    for bad in ["", "[]", "{\"text\":\"x\"}", "{\"phases\":[]}", "{\"until\":\"2027-01-13\",\"text\":\"x\"}", "{\"until\":\"2027-01-13T19:00:00Z\"}"] {
+        assert announced(bad, "2027-01-01T00:00:00Z") == "refused"
     }
     let told = claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "**Event:** join us")
-    assert told.ends_with("support@hol.org.\n\n**Event:** join us\n")
-    assert claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "").ends_with("support@hol.org.\n")
+    let claim_at = try { told.find("/guard/blood?")? } catch { _ => 0 }
+    let event_at = try { told.find("\n---\n\n**Event:** join us\n\n---\n")? } catch { _ => 0 }
+    let guard_at = try { told.find("/guard/install?")? } catch { _ => 0 }
+    assert claim_at > 0 && event_at > claim_at && guard_at > event_at
+    assert !claim_body("Acme", scan_targets(["https://github.com/acme/tool"]), "").contains("---")
+}
+
+test "an announcement changes its words as the day comes closer" {
+    let early = "{\"until\":\"2027-01-11T05:00:00Z\",\"text\":\"soon\"}"
+    let late = "{\"until\":\"2027-01-13T19:00:00Z\",\"text\":\"today\"}"
+    let news = "{\"phases\":[$early,$late]}"
+    assert announced(news, "2027-01-11T04:59:59Z") == "soon"
+    assert announced(news, "2027-01-11T05:00:00Z") == "today"
+    assert announced(news, "2027-01-13T19:00:00Z") == "none"
+    assert announced("{\"phases\":[$late,$early]}", "2027-01-01T00:00:00Z") == "refused"
+    // A mistake in a later phase is found at once, not on the day it starts.
+    assert announced("{\"phases\":[$early,{\"until\":\"soon\"}]}", "2027-01-01T00:00:00Z") == "refused"
 }
 
 test "a broken or finished announcement never stops a claim notice" {
