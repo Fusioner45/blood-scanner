@@ -28,6 +28,10 @@ priv fn listing_names(index: str) -> Map<str, str> fails { Unread } {
 
 priv fn included_folder(folder: str) -> bool {
     if folder.is_empty() { return true }
+    for part in folder.split("/") {
+        let key = part.lower().replace("-", "_")
+        if key == "testdata" || key == "test_data" || key.ends_with("_examples") { return false }
+    }
     is_folder(folder) && blood_scanner.draft_folder(folder)
 }
 
@@ -64,6 +68,7 @@ priv fn choose_packages(clone: str, commit: str) -> Vec<PackageChoice> needs { s
         let .Some(source) = alone("git", ["-C", clone.clone(), "cat-file", "blob", oid], CLONE_LIMIT_NS, [0]) else { fail Unread { why: "cannot read package manifest" } }
         let .Ok(m) = try blood_scanner.read_manifest(path, source) else { continue }
         if !is_repo_word(m.name) { continue }
+        if !folder.is_empty() && m.name.lower() == "example" { continue }
         let base = if folder.is_empty() { "" } else { "$folder/" }
         let src = if m.src.is_empty() || m.src == "." { "" } else { "${m.src}/" }
         let program = !m.entry.is_empty() || mains.contains("$commit:$base${src}main.blood")
