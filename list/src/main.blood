@@ -3,7 +3,7 @@
 namespace blood_scanner_list
 
 /// The release workflow refuses a build whose programs do not all name the version of `package.blood`.
-pub const TOOL_VERSION: str = "0.12.2"
+pub const TOOL_VERSION: str = "0.13.0"
 
 const USAGE: str = "usage: blood-scanner-list <command> [options]
 
@@ -40,8 +40,9 @@ const USAGE: str = "usage: blood-scanner-list <command> [options]
   repository check                            check the workflows, schemas and examples of the list's own repository
   packages list --work-dir DIR --output-json FILE [--index FILE]
                                               list package folders and entry points
+  guard inspect --root DIR --work-dir DIR [--guard PATH --guard-version VERSION]
   recorded plan --output-json FILE            fetch the package list for this run
-  recorded scan --plan FILE --scanner PATH --tool-commit SHA --work-dir DIR --output-json FILE
+  recorded scan [--guard PATH --guard-version VERSION] --plan FILE --scanner PATH --tool-commit SHA --work-dir DIR --output-json FILE
   recorded report --plan FILE --results FILE --work-dir DIR [--dry-run]
   versions scan --plan FILE --work-dir DIR --output-dir DIR --scanner FILE --tool-commit SHA --blood FILE [--index FILE]
   versions report --plan FILE --reports DIR --work-dir DIR [--index FILE] [--dry-run]
@@ -71,6 +72,7 @@ priv fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Pr
         "manifest validate" => manifest_validate(rest)?,
         "versions validate" => versions_validate(rest)?,
         "packages list" => packages_list(rest)?,
+        "guard inspect" => guard_inspect(rest)?,
         "recorded plan" => recorded_list(rest)?,
         "recorded scan" => recorded_scan(rest)?,
         "recorded report" => recorded_report(rest)?,

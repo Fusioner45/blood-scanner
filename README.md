@@ -76,7 +76,7 @@ It fails on a high or critical finding. Raise `min_score` once you know your pro
 
 For the other choices, follow [Add the scan to your project](docs/add-to-your-project.md).
 
-The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner. If your project has [agent files](#agent-files), it also downloads HOL Guard.
+The Action downloads one released scanner file, checks it against the digest in [`scanner-release.json`](scanner-release.json) at the commit you pinned, and scans once. The same pinned commit always runs the same file. It works on Linux (x86-64 and arm64) and macOS (arm64) runners, and stops if the digest is wrong or there is no file for the runner. If your project has [agent files](#agent-files) or literal shell commands, it also downloads HOL Guard.
 
 ### Reports only by default
 
@@ -114,20 +114,17 @@ Without a limit the step reports and passes, whatever it finds. It fails when th
 | `report_path` | The file named in `output` |
 | `submit_url` | The pull request that `submit` opened, or the one already open |
 
-### Agent files
+### Behavior and agent files
 
-Some projects ship files that AI agents load: skills (`SKILL.md`), plugins (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`) and tool server settings (`.mcp.json`, `mcp.json`). Blood Scanner lists them in the text and Markdown reports. It does not judge them, and they do not change the score.
+The report names private file reads and full environment snapshots that may reach another program or a network call. It gives both locations and marks test code. It also checks native startup calls, linker settings, compiler pins and package layout. See [published compiler notices](blood-advisories.json) for the affected versions and fixes. Use `--diff-base DIR` to put new behavior first.
 
-When the Action finds such files, it checks them with [HOL Guard](https://github.com/hashgraph-online/hol-guard), a separate program that HOL also makes, and adds the findings to the job summary:
+The scanner lists editor tasks, hooks, skills, plugins, instructions and tool server settings. The Action checks those files and literal shell commands with [HOL Guard](https://github.com/hashgraph-online/hol-guard). It verifies the runtime against [the pinned hashes](hol-guard-release.json) on Linux x86-64, Linux arm64 and macOS arm64. The additional skill and plugin scan is available on Linux x86-64 and macOS arm64.
 
-- It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the digest in [`hol-guard-release.json`](hol-guard-release.json). The HOL Guard version there is 3.64.0a26, an alpha. A project without agent files downloads nothing more.
-- HOL Guard reads the project on the runner. It gets none of the job's environment variables, and sends nothing.
-- It never changes the score, the gate, the other outputs or whether the step passes. If the download or the check fails, you get a warning.
-- There is no HOL Guard file for Linux on arm64 yet. There the step says that the files were not checked.
+The Action downloads a runtime wheel for the runner. For the extra skill and plugin check it uses Guard Core. It downloads one published file, about 120 MB on Linux and 100 MB on macOS, and checks it against the pinned digest. The HOL Guard version there is 3.64.0a26, an alpha. A project without agent files or literal shell commands skips both downloads.
 
-It does not cover `AGENTS.md` or hooks, and a check without findings does not prove the files are safe. Set `agent_check: off` to leave it out.
+Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
 
-On your own computer, the scanner downloads and starts nothing. Its report names the commands to run HOL Guard yourself.
+On your own computer, the scanner downloads and starts nothing. Its report names the commands for a separate Guard check.
 
 ### Send your result to HOL
 

@@ -14,8 +14,8 @@ pub struct Trouble { pub message: str }
 /// One file of a HOL Guard release.
 pub struct Asset { pub name: str, pub sha256: str, pub size: u64 }
 
-/// A stable release with both files the Action uses.
-pub struct Release { pub version: str, pub linux: Asset, pub mac: Asset }
+/// A stable release with all required files the Action uses.
+pub struct Release { pub version: str, pub linux: Asset, pub mac: Asset, pub x64: Asset, pub arm: Asset, pub darwin: Asset }
 
 /// `3.64.0`, `v3.64.0` or `alpha/v3.64.0a26` as numbers. A stable version comes after its alphas.
 pub fn order_of(tag: str) -> Vec<u64> fails { Trouble } {
@@ -55,7 +55,7 @@ priv fn asset_in(release: std.json.Value, name: str) -> Option<Asset> fails { Tr
     .None
 }
 
-/// The release in GitHub's answer when it is stable, newer than `pinned` and has both files.
+/// The release in GitHub's answer when it is stable, newer than `pinned` and has all required files.
 /// The files are added some time after the release, so a missing one is not a fault.
 pub fn newer_release(answer: str, pinned: str) -> Option<Release> fails { Trouble } {
     let r = try { std.json.Value.parse(answer)? } catch { _ => fail Trouble { message: "the answer about the release is not JSON" } }
@@ -69,7 +69,10 @@ pub fn newer_release(answer: str, pinned: str) -> Option<Release> fails { Troubl
     if tag != "v$version" { fail Trouble { message: "the release has a tag this program does not know" } }
     let Option.Some(linux) = asset_in(r, "hol-guard-core-$version-$LINUX")? else { return .None }
     let Option.Some(mac) = asset_in(r, "hol-guard-core-$version-$MAC")? else { return .None }
-    .Some(Release { version, linux, mac })
+    let Option.Some(x64) = asset_in(r, "hol_guard-$version-py3-none-manylinux_2_17_x86_64.whl")? else { return .None }
+    let Option.Some(arm) = asset_in(r, "hol_guard-$version-py3-none-manylinux_2_17_aarch64.whl")? else { return .None }
+    let Option.Some(darwin) = asset_in(r, "hol_guard-$version-py3-none-macosx_11_0_arm64.whl")? else { return .None }
+    .Some(Release { version, linux, mac, x64, arm, darwin })
 }
 
 /// Puts `new` between two phrases that are in the text once.
@@ -83,7 +86,7 @@ pub fn between(text: str, before: str, after: str, new: str) -> str fails { Trou
 priv fn pin_row(platform: str, a: Asset) -> str { "    \"$platform\": {\n      \"name\": \"${a.name}\",\n      \"sha256\": \"${a.sha256}\"\n    }" }
 
 pub fn pin_text(r: Release) -> str {
-    "{\n  \"tag\": \"v${r.version}\",\n  \"files\": {\n${pin_row("Linux-X64", r.linux)},\n${pin_row("macOS-ARM64", r.mac)}\n  }\n}\n"
+    "{\n  \"tag\": \"v${r.version}\",\n  \"files\": {\n${pin_row("Linux-X64", r.linux)},\n${pin_row("macOS-ARM64", r.mac)}\n  },\n  \"wheels\": {\n${pin_row("Linux-X64", r.x64)},\n${pin_row("Linux-ARM64", r.arm)},\n${pin_row("macOS-ARM64", r.darwin)}\n  }\n}\n"
 }
 
 /// `about 120 MB`, rounded up to ten.

@@ -185,7 +185,13 @@ pub fn read_record(v: std.json.Value, commit: str) -> ScanRecord fails { BadReco
     if critical > 0 && out.gate != "blocked" { fail BadRecord { why: "a critical finding does not block" } }
     // Native code next to a compiled file needs a review without a high finding.
     let unread = out.failed.contains("NATIVE_BINARY_COMMITTED") && (out.failed.contains("FFI_SELF") || out.failed.contains("FFI_DEP"))
-    if (high > 0 && out.gate == "clear") || (high == 0 && !unread && out.gate == "review") { fail BadRecord { why: "the gate does not follow from the findings" } }
+    let review = high > 0 || unread
+    if items_of(value_at(v, "behaviors")) is .Some(facts) {
+        for fact in facts {
+            if text_at(fact, "level") == .Some("review") { review = true }
+        }
+    }
+    if (review && out.gate == "clear") || (!review && out.gate == "review") { fail BadRecord { why: "the gate does not follow from the findings" } }
     out
 }
 

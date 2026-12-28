@@ -1,0 +1,44 @@
+[
+  {
+    "id": "GHSA-6hgx-547f-566m",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "bundled standard library"
+  },
+  {
+    "id": "GHSA-6hmg-c4g4-8mvr",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "native compile-time code enabled"
+  },
+  {
+    "id": "GHSA-fpr7-g92f-9774",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "private or redacted fields in an error returned by main"
+  },
+  {
+    "id": "GHSA-hx98-jqvw-jc2w",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "link inside the package store"
+  },
+  {
+    "id": "GHSA-jg86-mxm3-g2xj",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "project-relative linker file"
+  },
+  {
+    "id": "GHSA-rwhq-j9vj-42q8",
+    "affected": "<= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "package named objc"
+  },
+  {
+    "id": "GHSA-xmp2-4vp4-q4ch",
+    "affected": ">= 0.0.16, <= 0.0.22",
+    "fixed": "0.0.23",
+    "shape": "Git dependency with a replacement reference"
+  }
+]

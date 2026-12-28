@@ -44,17 +44,22 @@ priv fn missed_entry(id: str, reason: str) -> Json {
     Json.Object([("id", text(id)), ("reason", text(reason))])
 }
 
-priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str, file: str) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str, file: str, runtime: Runtime) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
     let at = entry.at
     let path = if at.path.is_empty() { "package.blood" } else { "${at.path}/package.blood" }
-    let mode = alone("git", ["-C", dir.clone(), "ls-tree", at.commit.clone(), "--", path], CLONE_LIMIT_NS, [0]) ?? ""
+    let mode = alone("git", ["-C", dir.clone(), "ls-tree", at.commit.clone(), "--", path.clone()], CLONE_LIMIT_NS, [0]) ?? ""
     if !mode.starts_with("100644 blob ") && !mode.starts_with("100755 blob ") { return missed_entry(entry.id, "missing-manifest") }
     let state = scan_folder(at, scanner, dir, tool, file)?
     if state != "scanned" { return missed_entry(entry.id, state) }
     let doc = read_json_file(file)?
     if !binds_report(doc, entry.repository, at.commit, at.path) { return missed_entry(entry.id, "identity-mismatch") }
     let record = try { read_record(doc, at.commit)? } catch { _ => return missed_entry(entry.id, "not-scanned") }
+    let native = record.failed.contains("NATIVE_BINARY_COMMITTED") && (record.failed.contains("FFI_SELF") || record.failed.contains("FFI_DEP"))
     Json.Object([
+        ("locked", recorded_locks(dir, at, path)),
+        ("behaviorOnly", Json.Bool(record.gate == "review" && record.counts[1] == 0 && !native)),
+        ("guard", assess_folder(runtime, if at.path.is_empty() { dir.clone() } else { "$dir/${at.path}" })),
+        ("behaviors", observations(doc)?),
         ("id", text(entry.id)), ("version", text(record.scanner_version)),
         ("rules", text(record.ruleset_digest)), ("digest", text(record.result_hash)),
         ("complete", Json.Bool(record.complete)), ("gate", text(record.gate)),
@@ -62,8 +67,9 @@ priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str,
 }
 
 pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Usage, Unread } {
-    let opts = Options.parse(words, ["--plan", "--scanner", "--tool-commit", "--work-dir", "--output-json"], [])?
+    let opts = Options.parse(words, ["--plan", "--guard", "--guard-version", "--scanner", "--tool-commit", "--work-dir", "--output-json"], [])?
     let work = opts.value("--work-dir") ?? ""
+    let runtime = runtime_options(opts, "$work/guard-home")?
     let scanner = opts.value("--scanner") ?? ""
     let tool = opts.value("--tool-commit") ?? ""
     let output = opts.value("--output-json") ?? ""
@@ -72,10 +78,16 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
     }
     if !github_token().is_empty() || !env_text("ACTIONS_ID_TOKEN_REQUEST_TOKEN").is_empty() { fail Unread { why: "recorded scans require a job without credentials" } }
     let plan = recorded_plan(read_json_file(opts.value("--plan") ?? "")?)?
+    if !runtime.program.is_empty() && alone("mkdir", [runtime.home.clone()], CLONE_LIMIT_NS, [0]) is .None {
+        fail Unread { why: "could not create a separate Guard working directory" }
+    }
     let rows: Vec<Json> = []
     let previous = ""
     let dir = ""
     let ready = false
+    // Reserve space for one explicit failure per remaining id and the envelope.
+    // One oversized project must not make the entire run unreportable.
+    let remaining = MAX_BODY_BYTES - 256 - 128 * plan.entries.len()
     let missed = 0u64
     for entry in plan.entries {
         let key = "${entry.repository}@${entry.at.commit}"
@@ -84,7 +96,13 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
             ready = checkout_revision(entry.repository, entry.at.commit, dir)
             previous = key
         }
-        let result = if ready { recorded_result(entry, dir, scanner, tool, "$work/report.json")? } else { missed_entry(entry.id, "not-cloned") }
+        let result = if ready { recorded_result(entry, dir, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
+        let size = render(result).len() + 1
+        if size > remaining + 128 {
+            result = missed_entry(entry.id, "too-large")
+        } else {
+            remaining = remaining + 128 - size
+        }
         if result is .Object(fields) && fields.len() == 2 { missed += 1 }
         rows.push(result)
     }

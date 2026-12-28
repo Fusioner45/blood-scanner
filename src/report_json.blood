@@ -144,6 +144,7 @@ pub fn Report.body(r: Report) -> Vec<JsonField> {
         entry("rules", .List(rules)),
         entry("evidence", .List(evidence)),
         entry("capabilities", r.capabilities()),
+        entry("behaviors", .List([b.as_json() for b in r.behaviors])),
         entry("coverage", .Object([
             entry("complete", .Bool(r.complete)), entry("filesSeen", .Int(r.files_seen)), entry("filesChecked", .Int(r.files_checked)),
             entry("filesSkipped", .Int(r.files_seen - r.files_checked)), entry("percent", .Int(r.percent())), entry("gaps", .List(gaps)),

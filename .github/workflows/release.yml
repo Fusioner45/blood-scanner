@@ -205,6 +205,42 @@ jobs:
           test "$FILES" = 1
           [ "$PLATFORM" = Linux-ARM64 ] || grep -q 'skills/helper/SKILL.md' "$RUNNER_TEMP/hol-guard.md"
 
+      - name: Prepare inert editor and shell examples
+        run: |
+          mkdir -p "$RUNNER_TEMP/example/.vscode" "$RUNNER_TEMP/example/src"
+          cp package.blood "$RUNNER_TEMP/example/"
+          printf '%s\n' '{"version":"2.0.0","tasks":[{"label":"hello","type":"shell","command":"echo hello","runOptions":{"runOn":"folderOpen"}}]}' > "$RUNNER_TEMP/example/.vscode/tasks.json"
+          cp fixtures/editor-command.txt "$RUNNER_TEMP/example/src/main.blood"
+
+      - name: Check folder and command coverage
+        id: inspect
+        uses: ./
+        with:
+          plugin_dir: ${{ runner.temp }}/example
+
+      - name: Check the same folder without Guard
+        id: skip
+        uses: ./
+        with:
+          plugin_dir: ${{ runner.temp }}/example
+          agent_check: 'off'
+
+      - name: Guard reports separately on each platform
+        env:
+          REPORT: ${{ steps.inspect.outputs.guard_report }}
+          SKIPPED: ${{ steps.skip.outputs.guard_report }}
+          SCORE: ${{ steps.inspect.outputs.score }}
+          BASE: ${{ steps.skip.outputs.score }}
+          RESULT: ${{ steps.inspect.outputs.result }}
+          ORIGINAL: ${{ steps.skip.outputs.result }}
+        run: |
+          test -z "$SKIPPED"
+          test -n "$SCORE"
+          test "$SCORE" = "$BASE"
+          test "$RESULT" = "$ORIGINAL"
+          grep -F 'tasks.json' "$REPORT"
+          grep -F 'Runs code from a remote source' "$REPORT"
+
   report-tag:
     name: Request a scan of the published package
     needs: [version, try]

@@ -4,9 +4,13 @@ const DIGEST: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 
 fn asset(version: str, platform: str, size: u64) -> str { "{\"name\": \"hol-guard-core-$version-$platform\", \"state\": \"uploaded\", \"digest\": \"sha256:$DIGEST\", \"size\": $size}" }
 
+fn wheel(version: str, platform: str) -> str {
+    asset(version, platform, 1).replace("hol-guard-core-$version-$platform", "hol_guard-$version-py3-none-$platform.whl")
+}
+
 fn answer(tag: str, prerelease: bool) -> str {
     let version: str = tag["v".len()..].clone()
-    "{\"tag_name\": \"$tag\", \"prerelease\": $prerelease, \"assets\": [${asset(version, LINUX, 117490856)}, ${asset(version, MAC, 79087008)}]}"
+    "{\"tag_name\": \"$tag\", \"prerelease\": $prerelease, \"assets\": [${asset(version, LINUX, 117490856)}, ${asset(version, MAC, 79087008)}, ${wheel(version, "manylinux_2_17_x86_64")}, ${wheel(version, "manylinux_2_17_aarch64")}, ${wheel(version, "macosx_11_0_arm64")}]}"
 }
 
 test "a stable version comes after its alphas and before the next ones" {
@@ -15,7 +19,7 @@ test "a stable version comes after its alphas and before the next ones" {
     for tag in ["", "v3.64", "v3.64.x", "v3.64.0a", "extension-artifacts-1"] { assert (try is_newer(tag, "v3.64.0")) is .Err(_) }
 }
 
-test "only a stable, newer release with both files is taken" {
+test "only a stable, newer release with all required files is taken" {
     let pinned = "alpha/v3.64.0a26"
     let Option.Some(r) = newer_release(answer("v3.64.0", false), pinned)? else { assert false; return }
     assert r.version == "3.64.0" && r.mac.sha256 == DIGEST && r.linux.name == "hol-guard-core-3.64.0-$LINUX"

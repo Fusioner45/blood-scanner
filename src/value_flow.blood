@@ -1,0 +1,266 @@
+/// Bounded worklist over local names and positional arguments. Do not follow
+/// imports into other projects or evaluate expressions from the checkout.
+namespace blood_scanner
+
+priv struct FlowRow {
+    next: u64 = 0,
+    file: u64,
+    line: u64,
+    scope: str,
+    code: str,
+    testing: bool,
+    origin: str,
+    binding: str,
+}
+
+priv struct Taint {
+    scope: str,
+    name: str,
+}
+
+priv fn word_after(s: str, start: u64) -> str {
+    let i = start
+    while i < s.len() && !is_word_byte(s.byte(i)) { i += 1 }
+    let j = i
+    while j < s.len() && is_word_byte(s.byte(j)) { j += 1 }
+    if j - i > 128 { return "" }
+    s[i..j].clone()
+}
+
+priv fn function_name(code: str) -> str {
+    let declaration = code.split("fn ")[1].split("(")[0]
+    let parts = declaration.split(".")
+    word_after(parts[parts.len() - 1], 0)
+}
+
+priv fn identifies(s: str, name: str) -> bool {
+    if name.is_empty() || !s.contains(name) { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        if !is_word_byte(s.byte(i)) { i += 1; continue }
+        let start = i
+        while i < s.len() && is_word_byte(s.byte(i)) { i += 1 }
+        if s[start..i] == name { return true }
+    }
+    false
+}
+
+priv fn any_of(s: str, parts: [str]) -> bool {
+    for part in parts { if s.contains(part) { return true } }
+    false
+}
+
+/// Guard secure-fs, sensitive_path_family.rs and credential_store_names.rs.
+/// Match literal reads only. SSH client configuration is not a private key.
+priv fn private_literal(text: str) -> bool {
+    let path = text.lower().replace("\\", "/")
+    if path.contains(".pub") {
+        path = path.replace(".ssh/id_rsa.pub", "").replace(".ssh/id_ed25519.pub", "").replace(".ssh/id_ecdsa.pub", "")
+    }
+    if any_of(path, [
+        ".ssh/id_rsa", ".ssh/id_ecdsa", ".ssh/id_ed25519", ".aws/credentials", ".aws/config",
+        ".docker/config.json", ".kube/config", ".gnupg/", ".envrc", ".authrc", ".npmrc",
+        ".pypirc", ".netrc", ".git-credentials", "terraform.tfvars", "krb5cc_", ".key ",
+        "private-key", "private_key", "wallet-key", "wallet_key", ".pem ", "wallet.dat",
+        ".bitcoin/", ".electrum/", ".ethereum/", ".password-store/", ".vault-token",
+        ".mozilla/", ".thunderbird/", "login data", "cookies ", "logins.json", "keyrings/",
+    ]) { return true }
+    if !path.contains(".config/") && !path.contains(".local/share/") { return false }
+    any_of(path, [
+        "/1password/", "/bravesoftware/", "/chromium/", "/gcloud/", "/gh/", "/github-copilot/",
+        "/gnupg/", "/google-chrome/", "/gopass/", "/hub/", "/microsoft-edge/", "/op/",
+        "/opencode/", "/password-store/", "/solana/",
+    ])
+}
+
+priv fn source_kind(code: str, text: str) -> str {
+    if any_of(code, ["Env.snapshot(", "Env.vars_bytes(", "Env.all(", "Env.vars(", "Env.entries(", "Env.list("]) ||
+        (code.contains("env_vars(") && identifies(code, "env_vars")) ||
+        (code.contains("environ(") && identifies(code, "environ")) { return "environment" }
+    if any_of(code, ["read_", ".read(", ".open("]) &&
+        private_literal(text) { return "private-file" }
+    // Match the receiver itself. Reading an option with .get() after a
+    // request parser or constructing a ClientRequest is not a download.
+    if any_of(code, ["Http.get(", "Network.get(", "Client.get(", "http.get(",
+        "Http.download(", "Network.download(", "Client.download(", "http.download(",
+        "Http.fetch(", "Network.fetch(", "Client.fetch(", "http.fetch("]) { return "download-start" }
+    ""
+}
+
+priv fn leaves(code: str, kind: str) -> bool {
+    let process = any_of(code, [".run(", ".run_status(", ".command(", ".args(", ".spawn(", ".exec(", "Command.new(", "Process.start("])
+    if kind == "download-start" { return process }
+    if kind == "private-file" && process { return true }
+    any_of(code, [".send(", ".post(", ".send_bytes(", ".send_text(", ".put(", ".request(", ".upload(", ".send_to("])
+}
+
+priv fn enqueue(mut work: Vec<Taint>, scope: str, name: str) {
+    if name.is_empty() || work.len() >= 128 { return }
+    for v in work { if v.scope == scope && v.name == name { return } }
+    work.push(Taint { scope: scope.clone(), name: name.clone() })
+}
+
+priv fn follow_call(row: FlowRow, name: str, mut work: Vec<Taint>) {
+    let code = row.code.clone()
+    let i: u64 = 0
+    while i < code.len() {
+        if code.byte(i) != '(' { i += 1; continue }
+        let start = i
+        while start > 0 && is_word_byte(code.byte(start - 1)) { start -= 1 }
+        if start == i || i - start > 128 { i += 1; continue }
+        let callee = code[start..i].clone()
+        if callee == row.scope && code.contains("fn ") { i += 1; continue }
+        let arg: u64 = 0
+        let lo = i + 1
+        let j = lo
+        while j < code.len() && arg < 32 {
+            if code.byte(j) == ',' || code.byte(j) == ')' {
+                if identifies(code[lo..j], name) { enqueue(mut work, callee, "#$arg") }
+                if code.byte(j) == ')' { break }
+                arg += 1
+                lo = j + 1
+            }
+            j += 1
+        }
+        i = j + 1
+    }
+}
+
+priv fn trace_one(heads: std.SecureMap<str, u64>, rows: [FlowRow], origin: u64, p: Project, mut facts: Vec<Behavior>, mut budget: u64) {
+    let source = rows[origin]
+    let work: Vec<Taint> = []
+    work.push(Taint { scope: source.scope.clone(), name: source.binding.clone() })
+    let at: u64 = 0
+    while at < work.len() {
+        if work.len() >= 128 { budget = 0; return }
+        let current = work[at].clone()
+        at += 1
+        let result = current.name == "@return"
+        let call = if result { "${current.scope}(" } else { "" }
+        let index = if result { 0u64 } else { heads.get_cloned_str(current.scope) ?? rows.len() }
+        while index < rows.len() {
+            if budget == 0 { return }
+            budget -= 1
+            let i = index
+            index = if result { i + 1 } else { rows[i].next }
+            let row = rows[i]
+            if current.name.starts_with("#") && !row.code.contains("fn ") { continue }
+            if current.name.starts_with("#") {
+                let parts = row.code.split("(")
+                if parts.len() > 1 {
+                    let args = parts[1].split(",")
+                    for j in 0..args.len() {
+                        if current.name == "#$j" { enqueue(mut work, current.scope, word_after(args[j], 0)) }
+                    }
+                }
+                continue
+            }
+            if result {
+                if row.code.contains("fn ") || !row.code.contains(call) { continue }
+            } else {
+                if current.scope == source.scope && i < origin { continue }
+                if (i != origin || at > 1) && !identifies(row.code, current.name) { continue }
+            }
+            // Reading one setting from a snapshot does not forward the whole environment.
+            if source.origin == "environment" && row.code.contains("EnvMap.get(") && !leaves(row.code, source.origin) { continue }
+            if leaves(row.code, source.origin) {
+                facts.push(Behavior {
+                    kind: source.origin.clone(), file: p.sources[source.file].path.clone(), line: source.line,
+                    destination_file: p.sources[row.file].path.clone(), destination_line: row.line,
+                    in_test: source.testing || row.testing, review: source.origin != "download-start",
+                })
+                return
+            }
+            enqueue(mut work, row.scope, row.binding)
+            if row.code.starts_with("return ") || row.code.contains("{ return ") {
+                enqueue(mut work, row.scope, "@return")
+            }
+            if !result && !current.name.is_empty() { follow_call(row, current.name, mut work) }
+        }
+    }
+}
+
+priv fn possible_flow(p: Project) -> bool {
+    for f in p.sources {
+        if is_manifest_path(f.path) { continue }
+        let code = f.layers.code
+        if !any_of(code, ["Env.", "env_vars(", "environ(", ".download(", ".fetch(", ".get(", "read_", ".read(", ".open("]) { continue }
+        if source_kind(code, f.layers.text).is_empty() && !f.layers.text.contains(".pub") { continue }
+        let offset: u64 = 0
+        for line in code.split("\n") {
+            if !source_kind(line, f.layers.text[offset..offset + line.len()]).is_empty() { return true }
+            offset += line.len() + 1
+        }
+    }
+    false
+}
+
+pub fn trace_values(key: std.crypto.SipKey, p: Project, mut facts: Vec<Behavior>) -> bool {
+    let complete = true
+    let rows: Vec<FlowRow> = []
+    let network = false
+    let process = false
+    for f in p.sources {
+        if !network && leaves(f.layers.code, "environment") { network = true }
+        if !process && leaves(f.layers.code, "download-start") { process = true }
+        if network && process { break }
+    }
+    let trace = (network || process) && possible_flow(p)
+    let origins: Vec<u64> = []
+    for i in 0..p.sources.len() {
+        let f = p.sources[i]
+        if is_manifest_path(f.path) || (!trace && !f.layers.code.contains(".write")) { continue }
+        let scope = "file$i"
+        let offset: u64 = 0
+        let line: u64 = 0
+        for raw in f.layers.code.split("\n") {
+            line += 1
+            let start = offset
+            offset += raw.len() + 1
+            if rows.len() >= 240000 { return false }
+            let code = raw.trim()
+            if code.is_empty() || (!trace && !code.contains(".write")) { continue }
+            if code.len() > 16384 && !code.contains("(") && !code.contains("return ") { continue }
+            if code.len() > 131072 {
+                // A large literal or numeric table needs no call analysis.
+                if code.contains("(") || code.contains("return ") || code.contains("let ") { complete = false }
+                continue
+            }
+            if code.starts_with("test ") { scope = "test$i.$line" }
+            if code.contains("fn ") { scope = function_name(code) }
+            let text = f.layers.text[start..start + raw.len()]
+            if !code.contains("(") && !code.contains("let ") && !code.contains("return ") { continue }
+            let testing = !p.test_reason(i, start).is_empty()
+            if code.contains(".write") && facts.len() < 256 {
+                let kind = if any_of(text, [".profile", ".bashrc", ".zshrc", "LaunchAgents/", "autostart/", "Startup/", ".git/hooks/", ".githooks/"]) { "login-write" }
+                    else if any_of(text, ["AGENTS.md", "CLAUDE.md", ".cursorrules", "GEMINI.md"]) { "instructions-write" } else { "" }
+                if !kind.is_empty() { facts.push(Behavior { kind, file: f.path.clone(), line, in_test: testing }) }
+            }
+            if !trace { continue }
+            let origin = source_kind(code, text)
+            if origin == "private-file" || (network && origin == "environment") || (process && origin == "download-start") {
+                origins.push(rows.len())
+            }
+            let binding = if code.starts_with("let mut ") { word_after(code, 8) } else if code.starts_with("let ") { word_after(code, 4) } else { "" }
+            rows.push(FlowRow { file: i, line, scope: scope.clone(), code: code.clone(), testing, origin, binding })
+        }
+    }
+    if origins.is_empty() { return complete && facts.len() < 256 }
+    // Index local references by function. Only a returned value needs a search
+    // for callers throughout the project.
+    let heads: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let n = rows.len()
+    while n > 0 {
+        n -= 1
+        let name = rows[n].scope.clone()
+        let next = heads.get_cloned_str(name) ?? rows.len()
+        rows[n].next = next
+        heads.insert(name, n)
+    }
+    let budget: u64 = 2000000
+    for index in origins {
+        if facts.len() >= 256 || budget == 0 { return false }
+        trace_one(heads, rows, index, p, mut facts, mut budget)
+    }
+    complete && budget > 0 && facts.len() < 256
+}

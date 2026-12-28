@@ -1,0 +1,169 @@
+/// Only review findings cap the score. No captured source or values leave the scan.
+namespace blood_scanner
+
+pub struct Behavior {
+    pub kind: str,
+    pub file: str,
+    pub line: u64,
+    pub destination_file: str = "",
+    pub destination_line: u64 = 0,
+    pub review: bool = false,
+    pub in_test: bool = false,
+    // Only for comparing two local snapshots. Never included in reports.
+    pub setting: str = "",
+    pub is_new: bool = false,
+}
+
+pub fn Behavior.as_json(b: Behavior) -> Json {
+    .Object([
+        entry("kind", .Text(b.kind.clone())), entry("file", .Text(b.file.clone())), entry("line", .Int(b.line)),
+        entry("level", .Text(if b.review { "review" } else { "named" })),
+        entry("test", .Bool(b.in_test)), entry("isNew", .Bool(b.is_new)),
+        entry("destinationFile", text_or_null(b.destination_file)),
+        entry("destinationLine", if b.destination_line == 0 { .Null } else { .Int(b.destination_line) }),
+    ])
+}
+
+pub fn Behavior.description(b: Behavior) -> str {
+    let action = match b.kind {
+        "compiler-notice" => "Update the pinned Blood compiler to at least 0.0.23.",
+        "private-file" => "A private file may reach a network or process call.",
+        "environment" => "The full environment may reach the network.",
+        "download-start" => "A download may be started as a program.",
+        "login-write" => "Writes a login or startup file.",
+        "instructions-write" => "Writes agent instructions.",
+        "reserved-name" => "Rename the package to avoid the reserved objc name.",
+        "on-open" => "Check project startup settings before opening.",
+        "instructions" => "Read the project instructions before letting an agent use them.",
+        "store-link" => "Check the link in the package store before building.",
+        "replacement-ref" => "Use a release tag or full commit instead of a replacement reference.",
+        "bundled-std" => "Check why the project includes its own standard library.",
+        "project-linker" => "Check the project file named by the linker.",
+        "native-startup" => "Native startup code can start a program before main.",
+        "native-process" => "Native code can start a program.",
+        "native-network" => "Native code can open a network connection.",
+        _ => b.kind.clone(),
+    }
+    let where_read = "${clean_path(b.file)}:${b.line}"
+    if b.in_test { where_read.push(" (test)") }
+    if b.destination_line > 0 { where_read.push(" → ${clean_path(b.destination_file)}:${b.destination_line}") }
+    "$action $where_read"
+}
+
+pub fn apply_behavior(mut d: Decision, facts: [Behavior]) {
+    for b in facts {
+        if b.review || b.is_new {
+            if d.gate is .Clear { d.gate = .Review }
+            if b.review && d.score is .Some(score) {
+                if score > HIGH_CAP {
+                    d.score = .Some(HIGH_CAP)
+                    d.grade = .Some(grade_of(HIGH_CAP))
+                }
+            }
+            d.reasons.push(b.description())
+        }
+    }
+}
+
+priv fn mentions(s: str, choices: [str]) -> bool {
+    for c in choices { if s.contains(c) { return true } }
+    false
+}
+
+pub fn instruction(path: str) -> bool {
+    let name = base_name(path)
+    name == "AGENTS.md" || name == "CLAUDE.md" || name == ".cursorrules" || name == "GEMINI.md" || name == "copilot-instructions.md"
+}
+
+priv fn observed(mut facts: Vec<Behavior>, kind: str, path: str, line: u64, review: bool) {
+    if facts.len() >= 256 { return }
+    for b in facts { if b.kind == kind && b.file == path { return } }
+    facts.push(Behavior { kind: kind.clone(), file: path.clone(), line, review })
+}
+
+priv fn linker_setting(mut facts: Vec<Behavior>, path: str, line: u64, value: str) {
+    if facts.len() >= 256 { return }
+    let digest = std.crypto.Sha256.new()
+    digest.update(value)
+    facts.push(Behavior { kind: "project-linker", file: path.clone(), line, review: true, setting: hex_of(digest.finish()) })
+}
+
+priv fn check_native_behavior(f: ProjectFile, mut facts: Vec<Behavior>) {
+    let startup = false
+    let line: u64 = 0
+    for row in split_layers(f.text).code.lines() {
+        line += 1
+        let s = row.replace(" ", "")
+        if mentions(s, ["constructor", "DllMain(", "init_array"]) { startup = true }
+        if mentions(s, ["system(", "popen(", "execve(", "execl(", "posix_spawn(", "CreateProcess"]) {
+            observed(mut facts, if startup { "native-startup" } else { "native-process" }, f.path, line, startup)
+        }
+        if mentions(s, ["connect(", "socket(", "getaddrinfo(", "curl_easy_perform("]) {
+            observed(mut facts, "native-network", f.path, line, false)
+        }
+        if s.contains("}") { startup = false }
+    }
+}
+
+priv fn old_pin(s: str) -> bool {
+    for n in 0..23 {
+        if s.contains("\"0.0.$n\"") || s.contains("\"v0.0.$n\"") { return true }
+    }
+    false
+}
+
+pub fn inspect_behavior(mut snap: Snapshot, p: Project) -> Vec<Behavior> {
+    let facts: Vec<Behavior> = []
+    for g in snap.gaps {
+        if g.reason is .Link || g.reason is .OutsideLink {
+            for path in g.examples {
+                if path.starts_with(".blood/") || path.contains("/.blood/") { observed(mut facts, "store-link", path, 1, true) }
+            }
+        }
+    }
+    for f in snap.files {
+        let path = f.path.clone()
+        if instruction(path) { observed(mut facts, "instructions", path, 1, false) }
+        if path.ends_with(".vscode/tasks.json") || path.starts_with(".devcontainer/") || path.ends_with(".devcontainer.json") ||
+            path.starts_with(".githooks/") || path.starts_with(".husky/") ||
+            (mentions(path, [".claude/", ".cursor/", ".gemini/", ".codex/"]) && f.text.contains("hooks")) {
+            observed(mut facts, "on-open", path, 1, false)
+        }
+        if path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".cpp") || path.ends_with(".m") {
+            check_native_behavior(f, mut facts)
+        }
+        if !path.ends_with(".blood") && base_name(path) != "package.lock" { continue }
+        if path == "std.blood" || path.starts_with("std/") || (path.contains("/std/") && f.text.contains("namespace std.")) { observed(mut facts, "bundled-std", path, 1, true) }
+        if !is_manifest_path(path) && base_name(path) != "workspace.blood" && base_name(path) != "package.lock" {
+            if !f.text.contains("@rpath/") && !f.text.contains("@loader_path/") { continue }
+            let layers = split_layers(f.text)
+            let offset: u64 = 0
+            let line: u64 = 0
+            let setting = false
+            for raw in layers.code.split("\n") {
+                line += 1
+                let code = raw.replace(" ", "").replace("\t", "")
+                let text = layers.text[offset..offset + raw.len()]
+                offset += raw.len() + 1
+                if mentions(code, ["linker:", "ld_flags:", "link_args:", "link_flags:", "@link(", ".linker(", ".link_args(", ".link_flags("]) { setting = true }
+                if setting && mentions(text, ["@loader_path/", "@rpath/"]) {
+                    linker_setting(mut facts, path, line, text)
+                }
+                if code.contains("]") || code.contains(")") || code.contains("}") { setting = false }
+            }
+            continue
+        }
+        let line: u64 = 0
+        for row in f.text.lines() {
+            line += 1
+            let s = row.replace(" ", "")
+            if s.starts_with("//") { continue }
+            if mentions(s, ["@loader_path", "@rpath", "@executable_path", "$$ORIGIN/"]) && mentions(f.text, ["ld_flags:", "linker:", "link_flags:"]) { linker_setting(mut facts, path, line, s) }
+            if s.contains("\"refs/replace/") { observed(mut facts, "replacement-ref", path, line, true) }
+            if s.contains("name:\"objc\"") { observed(mut facts, "reserved-name", path, line, false) }
+            if s.contains("toolchain:") && old_pin(s) { observed(mut facts, "compiler-notice", path, line, false) }
+        }
+    }
+    if !trace_values(snap.map_key(), p, mut facts) { snap.gap(.BehaviorLimit, ".") }
+    facts
+}

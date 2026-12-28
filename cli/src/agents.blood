@@ -16,6 +16,12 @@ pub struct AgentFile {
 priv fn agent_kind(path: str) -> Option<str> {
     let name = blood_scanner.base_name(path)
     if name == "SKILL.md" { return .Some("skill") }
+    if blood_scanner.instruction(path) { return .Some("project instructions") }
+    if path.ends_with(".vscode/tasks.json") || path.starts_with(".devcontainer/") || path.ends_with(".devcontainer.json") { return .Some("editor startup settings") }
+    if path.starts_with(".githooks/") || path.starts_with(".husky/") { return .Some("Git hook") }
+    for folder in [".claude/", ".cursor/", ".gemini/", ".codex/"] {
+        if path.starts_with(folder) && (name == "settings.json" || name == "settings.local.json" || name == "hooks.json" || name == "config.toml") { return .Some("agent settings") }
+    }
     if name == ".mcp.json" || name == "mcp.json" { return .Some("tool server settings") }
     for plugin in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
         if path == plugin || path.ends_with("/$plugin") { return .Some("plugin") }

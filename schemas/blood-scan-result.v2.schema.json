@@ -464,6 +464,25 @@
         }
       }
     },
+    "behaviors": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "file", "line", "destinationFile", "destinationLine", "level", "test", "isNew"],
+        "properties": {
+          "kind": { "type": "string", "pattern": "^[a-z][a-z-]{1,60}$" },
+          "file": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "line": { "type": "integer", "minimum": 1 },
+          "destinationFile": { "type": ["string", "null"], "maxLength": 4096 },
+          "destinationLine": { "type": ["integer", "null"], "minimum": 1 },
+          "level": { "enum": ["named", "review"] },
+          "test": { "type": "boolean" },
+          "isNew": { "type": "boolean" }
+        }
+      }
+    },
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
@@ -846,6 +865,7 @@
                   "ignored-folder",
                   "package-store",
                   "unread-manifest",
+                  "behavior-limit",
                   "unread-workflow"
                 ]
               },

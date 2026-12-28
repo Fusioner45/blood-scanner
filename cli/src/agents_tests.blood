@@ -8,11 +8,12 @@ fn at(paths: [str]) -> Vec<AgentFile> {
 
 test "agent files are named and odd folder names stay out of commands" {
     let found = at(["main.blood", "AGENTS.md", "skills/a;b/SKILL.md", "skills/good/SKILL.md", "sub/.mcp.json", ".claude-plugin/plugin.json", "plugin.json"])
-    assert found.len() == 4
+    assert found.len() == 5
     let text = agent_section(found, false)
     assert text.contains("hol-guard scan skills/good") && !text.contains("hol-guard scan skills/a")
     assert text.contains("skill: skills/a;b/SKILL.md")
-    assert agent_section(at(["main.blood", "AGENTS.md"]), true).is_empty()
+    assert agent_section(at(["main.blood", "AGENTS.md"]), true).contains("project instructions")
+    assert agent_section(at(["main.blood"]), true).is_empty()
 }
 
 test "a result of HOL Guard becomes a table without its lower findings" {

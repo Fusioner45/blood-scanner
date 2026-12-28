@@ -1,0 +1,88 @@
+/// These strings are untrusted data. Only the separate list program sends them
+/// to Guard on a pipe. Neither the report nor the scan cache holds the text.
+namespace blood_scanner
+
+pub struct CommandSite { pub file: str, pub line: u64, pub body: str }
+pub struct CommandSites { pub sites: Vec<CommandSite> = [], pub limited: bool = false }
+
+priv fn remember(mut out: CommandSites, path: str, line: u64, body: str) {
+    let s = body.trim()
+    if s.is_empty() || s.starts_with("#") { return }
+    if out.sites.len() >= 200 || s.len() > 16384 { out.limited = true; return }
+    let inner = s.clone()
+    for shell in ["sh", "bash", "/bin/sh", "/bin/bash", "zsh"] {
+        if !s.starts_with("$shell ") { continue }
+        let args = s[shell.len()..].trim()
+        if !args.starts_with("-c ") && !args.starts_with("-lc ") { continue }
+        let flag = if args.starts_with("-lc ") { 3u64 } else { 2u64 }
+        inner = args[flag..].trim().clone()
+        if inner.len() >= 2 && (inner.byte(0) == 39 || inner.byte(0) == 34) && inner.byte(0) == inner.byte(inner.len() - 1) {
+            inner = inner[1..inner.len() - 1].clone()
+        }
+        break
+    }
+    out.sites.push(CommandSite { file: path.clone(), line, body: inner })
+}
+
+priv fn read_build(mut out: CommandSites, f: ProjectFile) {
+    let yaml = f.path.ends_with(".yaml") || f.path.ends_with(".yml")
+    let docker = base_name(f.path).starts_with("Dockerfile")
+    let recipe = f.path.ends_with(".mk") || base_name(f.path) == "Makefile" || base_name(f.path) == "justfile"
+    let block: Option<u64> = .None
+    let line: u64 = 0
+    for raw in f.text.lines() {
+        line += 1
+        let s = raw.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        if yaml {
+            let indent = skip_blank(raw, 0)
+            if block is .Some(depth) && indent > depth {
+                remember(mut out, f.path, line, s)
+                continue
+            }
+            block = .None
+            let key = if s.starts_with("- run:") { "- run:" } else { "run:" }
+            if !s.starts_with(key) { continue }
+            let body = s[key.len()..].trim()
+            if body.starts_with("|") || body.starts_with(">") { block = .Some(indent) }
+            else { remember(mut out, f.path, line, body) }
+        } else if docker {
+            if s.starts_with("RUN ") { remember(mut out, f.path, line, s[4..]) }
+        } else if recipe {
+            if skip_blank(raw, 0) > 0 { remember(mut out, f.path, line, if s.starts_with("@") { s[1..].clone() } else { s.clone() }) }
+        } else { remember(mut out, f.path, line, s) }
+    }
+}
+
+pub fn command_sites(snap: Snapshot) -> CommandSites {
+    let out = CommandSites {}
+    let pats = try { Patterns.compile()? } catch { _ => return CommandSites { limited: true } }
+    for f in snap.files {
+        if out.sites.len() >= 200 && out.limited { break }
+        if is_script_file(f.path) { read_build(mut out, f); continue }
+        if !f.path.ends_with(".blood") { continue }
+        let layers = split_layers(f.text)
+        let lines = LineIndex.of(f.text)
+        for h in match_all(pats.shell_calls, f.text) {
+            if h.id != "sh-args" || layers.code.byte(h.lo) != 34 { continue }
+            let pos = skip_blank(layers.code, h.hi)
+            if pos >= f.text.len() || f.text.byte(pos) != 44 { out.limited = true; continue }
+            let start = skip_blank(layers.code, pos + 1)
+            if start >= f.text.len() || f.text.byte(start) != 34 { out.limited = true; continue }
+            let end = try { layers.code.find_from("\"", start + 1)? } catch { _ => { out.limited = true; continue } }
+            if end - start > 16385 { out.limited = true; continue }
+            let value = try { std.json.Value.parse(f.text[start..end + 1])? } catch { _ => { out.limited = true; continue } }
+            if value.as_str() is .Some(body) { remember(mut out, f.path, lines.line(h.lo), body) }
+        }
+        for h in match_all(pats.shell_text, layers.text) {
+            if h.id != "sh-c" || h.lo == 0 || layers.code.byte(h.lo - 1) != 34 { continue }
+            // Spaces in the string layer can span two separate arguments.
+            if f.text[h.lo..h.hi].contains("\"") { continue }
+            let end = try { layers.code.find_from("\"", h.hi)? } catch { _ => { out.limited = true; continue } }
+            if end - h.lo > 16384 { out.limited = true; continue }
+            let value = try { std.json.Value.parse(f.text[h.lo - 1..end + 1])? } catch { _ => { out.limited = true; continue } }
+            if value.as_str() is .Some(body) { remember(mut out, f.path, lines.line(h.lo), body) }
+        }
+    }
+    out
+}

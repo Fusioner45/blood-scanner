@@ -1,0 +1,30 @@
+/// Keep only fixed categories and source coordinates in a recorded result.
+namespace blood_scanner_list
+
+priv fn coordinates(v: std.json.Value, path: str, line: str) -> (Json, Json) fails { Unread } {
+    let file = text_at(v, path) ?? ""
+    let n = number_at(v, line) ?? 0
+    if file.is_empty() || file.len() > 4096 || n < 1 || n > 4194305 { fail Unread { why: "invalid observation location" } }
+    (text(file), Json.Int(n))
+}
+
+priv fn observations(item: std.json.Value) -> Json fails { Unread } {
+    let .Some(items) = items_of(value_at(item, "behaviors")) else { fail Unread { why: "missing observations" } }
+    if items.len() > 256 { fail Unread { why: "too many observations" } }
+    let rows: Vec<Json> = []
+    for v in items {
+        let kind = text_at(v, "kind") ?? ""
+        let level = text_at(v, "level") ?? ""
+        let .Some(testing) = value_at(v, "test").as_bool() else { fail Unread { why: "invalid test flag" } }
+        if !made_of(kind, 2, 60, "-", false) || (level != "named" && level != "review") { fail Unread { why: "invalid observation" } }
+        let (file, line) = coordinates(v, "file", "line")?
+        let (to, at) = if text_at(v, "destinationFile") is .Some(_) || number_at(v, "destinationLine") is .Some(_) {
+            coordinates(v, "destinationFile", "destinationLine")?
+        } else { (Json.Null, Json.Null) }
+        rows.push(Json.Object([
+            ("kind", text(kind)), ("level", text(level)), ("test", Json.Bool(testing)),
+            ("file", file), ("line", line), ("destinationFile", to), ("destinationLine", at),
+        ]))
+    }
+    Json.List(rows)
+}

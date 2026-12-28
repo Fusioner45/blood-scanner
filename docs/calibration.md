@@ -1,6 +1,34 @@
 # How often the rules are right
 
-Measured with ruleset 2.5.0 on 25 December 2026, on 221 public projects. The older measurements are further down.
+Measured on 28 December 2026 with ruleset 2.6.0.
+
+## Behavior checks in 0.13.0
+
+We set aside 205 projects from the public topic before writing the checks. We excluded previously inspected samples, used a fixed shuffle and took bounded snapshots without links. We scanned text offline. We never ran a project. Each timing compares the median of seven command runs per version on the same checkout, alternating the order.
+
+The first measurement added one review for a benchmark under a directory named `std`. A nested directory now needs a standard library namespace. Looking up one setting in an environment snapshot also triggered a finding. We now distinguish a lookup from forwarding the whole snapshot.
+
+The revised checks added no reviews or incomplete scans on those 205 projects. The median time ratio to 0.12.2 was 1.08 and the largest was 1.84. The large cyclic example finished in 11 milliseconds.
+
+Of 53 reviews in 0.12.2, 18 had only a shell wrapper among high or critical findings, 10 had only unsafe code and two had both. We left those rules alone. A high finding can also coincide with a separate coverage concern.
+
+## Recorded releases
+
+Of 2,948 distinct package paths at recorded revisions, 2,870 could be read. The archive service returned 404 for 19 repository and revision pairs covering the other 78 paths. The replay added one review. Two settings in its manifest load libraries relative to the executable. That is a real use of the linker feature and can be intentional. We found no evidence of harm in those settings.
+
+The work limit left 25 additional scans incomplete. Previously 24 had a review and one was clear. The scanner reports missing coverage when it cannot finish tracing values. There were 231 reviews in this replay.
+
+## Separate Guard checks
+
+Guard 3.64.0a26 checked 16,252 commands in the 205 projects. It reported 137 observations across 75 projects in 209 seconds. Coverage was complete for 149 projects and partial for 56. The observations included 122 sensitive reads, seven potentially destructive commands, seven remote execution commands and one privileged checkout. These are classifications of text. They do not establish that anything ran. On the recorded sample, Guard checked 41,554 commands and returned 138 observations across 57 package paths, with 2,710 complete checks and 160 partial ones. Guard does not affect the scanner score or gate.
+
+## Limits of the new checks
+
+The scanner follows local bindings, arguments and explicit returns within a bounded worklist. It can miss indirect calls, computed paths, aliases, split expressions and values that cross package boundaries. Functions with the same name can be confused. The native checks recognize common spellings and can miss macro expansion. Guard sees at most 200 literal commands per project. No result is a guarantee about runtime behavior.
+
+## Earlier measurements
+
+We measured ruleset 2.5.0 on 25 December 2026 on 221 public projects.
 
 ## What ruleset 2.5.0 changed
 

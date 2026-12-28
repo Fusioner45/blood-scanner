@@ -2,7 +2,7 @@
 namespace blood_scanner_cli
 
 @derive(cli.Command)
-@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.12.2")
+@cli.Command(name: "blood-scanner", about: "Static checks and a trust score for Blood projects", version: "0.13.0")
 pub enum ScannerCmd {
     /// Print a draft blood-resource.json with empty access reasons
     Resource {
@@ -184,6 +184,7 @@ pub struct Scanned {
     pub code: u8,
     pub report: blood_scanner.Report,
     pub agent: Vec<AgentFile> = [],
+    pub guard_needed: bool = false,
 }
 
 /// Scans once, writes every report asked for, and gives back the result with its exit code.
@@ -230,6 +231,8 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
         if !core { fail CliError { message: "--profile first-party only fits a package inside the Blood compiler's own workspace" } }
     }
     let agent = agent_files(snap.files)
+    let guard_needed = !agent.is_empty()
+    for f in snap.files { if blood_scanner.is_script_file(f.path) { guard_needed = true; break } }
     let r = try { blood_scanner.scan_snapshot(move snap, options)? } catch {
         blood_scanner.ScanFault { why } => fail CliError { message: "scanner error: $why", code: SCANNER_ERROR },
     }
@@ -253,8 +256,13 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
         }
     }
 
+    for f in r.findings { if f.rule_id == "SHELL_WRAPPER" { guard_needed = true } }
+    for b in r.behaviors { if b.kind == "on-open" { guard_needed = true } }
     let body = render(r, q.format)
-    if q.format == "text" || q.format == "markdown" { body.push(agent_section(agent, q.format == "markdown")) }
+    if q.format == "text" || q.format == "markdown" {
+        body.push(agent_section(agent, q.format == "markdown"))
+        if guard_needed { body.push("\nGuard was not used. To check this folder locally, run `hol-guard scan .`.\n") }
+    }
     try {
         std.sys.Stdio.write_out(body)?
         if !body.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
@@ -264,7 +272,7 @@ pub fn scan_once(q: ScanRequest) -> Scanned needs { std.sys.Fs, std.sys.Stdio, s
     if q.output is .Some(path) { write_file(path, body)? }
     for (name, path) in extra { write_file(path, render(r, name))? }
     let code = judge(r, q, threshold)
-    Scanned { code, report: r, agent }
+    Scanned { code, report: r, agent, guard_needed }
 }
 
 /// Turns a report into an exit code. Accepted findings are left out here and only here.

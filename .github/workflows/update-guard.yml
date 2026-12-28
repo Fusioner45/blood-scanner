@@ -55,7 +55,7 @@ jobs:
           blood build guard_pin.main --release -o "$RUNNER_TEMP/guard-pin"
           gh api "repos/$GUARD/releases/latest" > "$RUNNER_TEMP/latest.json"
           new=$("$RUNNER_TEMP/guard-pin" "$RUNNER_TEMP/latest.json")
-          if [ -z "$new" ]; then echo "No newer stable version with both files"; exit 0; fi
+          if [ -z "$new" ]; then echo "No newer stable version with all required files"; exit 0; fi
           seen=$(gh pr list --repo "$GITHUB_REPOSITORY" --state "$STATE" --head "automation/guard-$new" --json number --jq length)
           if [ "$seen" != 0 ]; then echo "HOL Guard $new already has a pull request"; exit 0; fi
           echo "version=$new" >> "$GITHUB_OUTPUT"
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(jq -er .tag hol-guard-release.json)
-          jq -er '.files[] | "\(.sha256)  \(.name)"' hol-guard-release.json > "$RUNNER_TEMP/sums"
+          jq -er '(.files[], .wheels[]) | "\(.sha256)  \(.name)"' hol-guard-release.json > "$RUNNER_TEMP/sums"
           mkdir "$RUNNER_TEMP/files" && cd "$RUNNER_TEMP/files"
           while read -r _ name; do
             gh release download "$tag" --repo "$GUARD" --pattern "$name"

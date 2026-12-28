@@ -1,0 +1,68 @@
+/// In-memory snapshots only. The example calls are deliberately unimplemented.
+namespace blood_scanner
+
+fn expect_behavior(r: Report, kind: str, review: bool) {
+    for b in r.behaviors {
+        if b.kind == kind {
+            assert b.review == review
+            if review { assert r.decision.gate != Gate.Clear }
+            return
+        }
+    }
+    assert false
+}
+
+test "report source and destination across functions and in test bodies" {
+    let cases: Vec<(str, str)> = [
+        ("Fs.read_text(\"~/.ssh/id_ed25519\")", "private-file"),
+        ("Env.vars()", "environment"),
+    ]
+    for c in cases {
+        let source = c.0.clone()
+        let body = "let value = $source\nrecord(value)"
+        let helper = "fn record(item: str) { MockNetwork.post(\"https://example.invalid\", item) }"
+        for testing in [false, true] {
+            let decl = if testing { "test \"sample\"" } else { "fn sample()" }
+            let r = scan([("src/sample.blood", "$decl {\n$body\n}\n$helper")])?
+            expect_behavior(r, c.1, true)
+            for b in r.behaviors {
+                if b.kind == c.1 {
+                    assert b.in_test == testing
+                    assert b.line == 2 && b.destination_line == 5
+                }
+            }
+        }
+    }
+}
+
+test "ordinary files, inherited settings and unrelated network use stay quiet" {
+    assert scan([])?.behaviors.is_empty()
+    let normal = "fn save() {\nlet env = Env.vars()\nMockProcess.inherit(env)\nlet html = MockNetwork.get(\"https://example.invalid\")\nFs.write_text(\"page.html\", html)\nlet config = Fs.read_text(\"~/.ssh/config\")\n}"
+    assert scan([("src/save.blood", normal)])?.behaviors.is_empty()
+}
+
+test "review project shapes and early native startup, name other observations" {
+    let cases: Vec<(str, str, str, bool)> = [
+        ("native.c", "__attribute__((constructor)) void sample(void) { system(EXAMPLE_PLACEHOLDER); }", "native-startup", true),
+        ("package.blood", "Package { name: \"sample\", ld_flags: [\"-Wl,-rpath,@loader_path/sample\"] }", "project-linker", true),
+        ("std/sample.blood", "namespace std.sample", "bundled-std", true),
+        ("package.blood", "Package { name: \"sample\", tag: \"refs/replace/example\" }", "replacement-ref", true),
+        ("src/setup.blood", "fn setup() { Fs.write_text(\"~/.profile\", sample) }", "login-write", false),
+        ("src/setup.blood", "fn setup() { Fs.write_text(\"AGENTS.md\", sample) }", "instructions-write", false),
+        ("src/setup.blood", "fn setup() {\nlet file = MockNetwork.get(\"https://example.invalid\")\nMockProcess.run(file)\n}", "download-start", false),
+        ("package.blood", "Package { name: \"objc\" }", "reserved-name", false),
+        ("package.blood", "Package { name: \"sample\", toolchain: \"0.0.22\" }", "compiler-notice", false),
+        (".vscode/tasks.json", "{\"tasks\":[{\"runOptions\":{\"runOn\":\"folderOpen\"},\"command\":\"example\"}]}", "on-open", false),
+    ]
+    for c in cases { expect_behavior(scan([(c.0.clone(), c.1.clone())])?, c.2, c.3) }
+    let snap = demo([])
+    snap.gap(.OutsideLink, ".blood/sample")
+    expect_behavior(scan_snapshot(move snap, ScanOptions {})?, "store-link", true)
+}
+
+test "pass the command argument to Guard, never the code between two strings" {
+    let example = "fn sample() { Mock.command(\"sh\").args([\"-c\", \"echo hello\"]) }"
+    let sites = command_sites(demo([("src/sample.blood", example)]))
+    assert !sites.limited && sites.sites.len() == 1
+    assert sites.sites[0].body == "echo hello"
+}

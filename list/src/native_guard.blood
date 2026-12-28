@@ -1,0 +1,153 @@
+/// Only the explicitly supplied runtime runs. A command from a checkout is
+/// JSON data on its standard input, never an argument to a shell.
+namespace blood_scanner_list
+
+pub struct Runtime {
+    program: str,
+    version: str,
+    home: str,
+}
+
+pub fn runtime_options(opts: Options, home: str) -> Runtime fails { Usage } {
+    let program = opts.value("--guard") ?? ""
+    let version = opts.value("--guard-version") ?? ""
+    if !program.is_empty() && (!program.starts_with("/") || !home.starts_with("/") || !made_of(version, 5, 48, ".-", false)) {
+        fail Usage { why: "give an absolute Guard path, working directory and version" }
+    }
+    Runtime { program, version, home: home.clone() }
+}
+
+priv fn query(runtime: Runtime, mode: str, request: Json) -> std.json.Value needs { std.sys.Process } {
+    let cmd = std.sys.command(runtime.program)
+    cmd.args = [mode.clone(), "--stdin"]
+    cmd.cwd = runtime.home.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = if mode == "pre-tool" { 2_000_000_000 } else { 15_000_000_000 }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { _ => return .Null }
+    let body = render(request)
+    if (try child.write_all(body)) is .Err(_) {
+        std.sys.IoChild.abort(move child)
+        return .Null
+    }
+    let ran = try { std.sys.IoChild.close(move child)? } catch { _ => return .Null }
+    if ran.timed_out || ran.stdout.len() > 16777216 { return .Null }
+    let .Code { code } = ran.status else { return .Null }
+    if code != 0 { return .Null }
+    try { std.json.Value.parse(ran.stdout)? } catch { _ => .Null }
+}
+
+priv fn command_label(rule: str) -> str {
+    match rule {
+        "native_remote_code_execution" => "Runs code from a remote source",
+        "native_secret_exfiltration" => "Can send credentials to another system",
+        "native_sensitive_access_review" => "Reads sensitive data",
+        "native_destructive_command" => "Can destroy data",
+        _ => "",
+    }
+}
+
+priv fn guard_row(rule: str, file: str, line: u64, title: str) -> Json {
+    Json.Object([("rule", text(rule)), ("file", text(file)), ("line", Json.Int(line)), ("title", text(title))])
+}
+
+pub fn assess_folder(runtime: Runtime, root: str) -> Json needs { std.sys.Fs, std.sys.Process } {
+    if runtime.program.is_empty() { return .Null }
+    let enabled = Json.Bool(true)
+    let answer = query(runtime, "workspace-snapshot", Json.Object([
+        ("root", text(root)), ("mode", text("content")), ("skills", Json.Bool(true)),
+        ("hooks", Json.Bool(true)), ("plugins", Json.Bool(true)), ("workflows", Json.Bool(true)),
+        ("editor_tasks", Json.Bool(true)), ("instructions", enabled),
+    ]))
+    let result = value_at(answer, "result")
+    let complete = value_at(answer, "ok").as_bool() ?? false
+    let rows: Vec<Json> = []
+    for key in ["skills", "hooks", "plugins", "workflows", "editor_tasks", "instructions"] {
+        let section = value_at(result, key)
+        if (text_at(section, "status") ?? "") != "complete" { complete = false }
+        let .Some(items) = items_of(value_at(section, "findings")) else { complete = false; continue }
+        for item in items {
+            let rule = text_at(item, "rule_id") ?? ""
+            if rule == "ci.workflow.unpinned-action" { continue }
+            let file = text_at(item, "path") ?? ""
+            let title = text_at(item, "title") ?? ""
+            if !valid_detail(rule, file, title) || rows.len() >= 100 { complete = false; continue }
+            rows.push(guard_row(rule, file, 0, title))
+        }
+    }
+    let commands = try { blood_scanner.command_sites(blood_scanner.collect_snapshot(root)?) } catch { _ => blood_scanner.CommandSites { limited: true } }
+    let checked: u64 = 0
+    for site in commands.sites {
+        let response = query(runtime, "pre-tool", Json.Object([
+            ("command", text(site.body)), ("dialect", text("posix")), ("transport", text("shell_string")),
+            ("extraction_provenance", text("guard-shell")), ("home_dir", text(runtime.home)), ("cwd", text(root)),
+        ]))
+        if text_at(response, "decision") is .None { complete = false; break }
+        let rule = text_at(response, "reason_code") ?? ""
+        checked += 1
+        let title = command_label(rule)
+        if title.is_empty() { continue }
+        if rows.len() >= 100 || !valid_detail(rule, site.file, title) { complete = false; continue }
+        rows.push(guard_row(rule, site.file, site.line, title))
+    }
+    guard_result(runtime.version, complete && !commands.limited, checked, commands.limited, rows)
+}
+
+priv fn valid_detail(rule: str, file: str, title: str) -> bool {
+    made_of(rule, 1, 128, "._-", false) && !file.is_empty() && file.len() <= 4096 && !title.is_empty() && title.len() <= 512
+}
+
+priv fn guard_result(version: str, complete: bool, checked: u64, limited: bool, rows: Vec<Json>) -> Json {
+    Json.Object([
+        ("version", text(version)), ("status", text(if complete { "complete" } else { "partly" })),
+        ("checked", Json.Int(checked)), ("limited", Json.Bool(limited)), ("findings", Json.List(rows.clone())),
+    ])
+}
+
+pub fn checked_guard(item: std.json.Value) -> Json fails { Unread } {
+    let v = value_at(item, "guard")
+    if v is .Null { return .Null }
+    let version = text_at(v, "version") ?? ""
+    let status = text_at(v, "status") ?? ""
+    let count = number_at(v, "checked") ?? 201
+    let .Some(limited) = value_at(v, "limited").as_bool() else { fail Unread { why: "missing command coverage" } }
+    let .Some(items) = items_of(value_at(v, "findings")) else { fail Unread { why: "missing findings" } }
+    if !made_of(version, 5, 48, ".-", false) || (status != "partly" && status != "complete") || count > 200 || items.len() > 100 {
+        fail Unread { why: "invalid Guard result" }
+    }
+    let rows: Vec<Json> = []
+    for row in items {
+        let rule = text_at(row, "rule") ?? ""
+        let file = text_at(row, "file") ?? ""
+        let title = text_at(row, "title") ?? ""
+        let line = number_at(row, "line") ?? 4194306
+        if !valid_detail(rule, file, title) || line > 4194305 { fail Unread { why: "invalid Guard detail" } }
+        rows.push(guard_row(rule, file, line, title))
+    }
+    guard_result(version, status == "complete", count, limited, rows)
+}
+
+pub fn guard_inspect(words: [str]) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Usage } {
+    let opts = Options.parse(words, ["--guard", "--guard-version", "--work-dir", "--root"], [])?
+    let root = opts.value("--root") ?? ""
+    let runtime = runtime_options(opts, opts.value("--work-dir") ?? "")?
+    if !root.starts_with("/") || !opts.operands.is_empty() { fail Usage { why: "give an absolute project path" } }
+    if runtime.program.is_empty() { say("Guard was not used."); return 0 }
+    let source = render(assess_folder(runtime, root))
+    let doc = try { std.json.Value.parse(source)? } catch { _ => { say("Guard was not used."); return 0 } }
+    let status = text_at(doc, "status") ?? "partly"
+    let count = number_at(doc, "checked") ?? 0
+    say("### HOL Guard ${runtime.version} — $status")
+    let noun = if count == 1 { "command" } else { "commands" }
+    say("Checked $count $noun. These observations do not change the score or result.")
+    if value_at(doc, "limited").as_bool() ?? false { say("Some commands were left out. The limit is 200 literal commands.") }
+    if items_of(value_at(doc, "findings")) is .Some(items) {
+        for row in items {
+            let file = blood_scanner.md_text(blood_scanner.clean_path(text_at(row, "file") ?? ""))
+            let line = number_at(row, "line") ?? 0
+            let at = if line == 0 { file.clone() } else { "$file:$line" }
+            let title = blood_scanner.md_text(text_at(row, "title") ?? "")
+            say("- $title ($at)")
+        }
+    }
+    0
+}
