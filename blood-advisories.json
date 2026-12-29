@@ -1,5 +1,23 @@
 [
   {
+    "id": "GHSA-28cp-gxh2-gvj6",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
+    "id": "GHSA-3fm7-8g2x-5g6g",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
+    "id": "GHSA-43mg-34j6-59rp",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
     "id": "GHSA-6hgx-547f-566m",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
@@ -12,10 +30,40 @@
     "shape": "native compile-time code enabled"
   },
   {
+    "id": "GHSA-7v7q-6j9q-867j",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
+    "id": "GHSA-8f2p-m5hr-pj66",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
+    "id": "GHSA-8rpm-297q-vcrf",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
     "id": "GHSA-fpr7-g92f-9774",
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
     "shape": "private or redacted fields in an error returned by main"
+  },
+  {
+    "id": "GHSA-g3q9-9p8c-499c",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
+  },
+  {
+    "id": "GHSA-grfh-x6xf-757m",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
   },
   {
     "id": "GHSA-hx98-jqvw-jc2w",
@@ -34,6 +82,12 @@
     "affected": "<= 0.0.22",
     "fixed": "0.0.23",
     "shape": "package named objc"
+  },
+  {
+    "id": "GHSA-wgh9-v49f-7gq7",
+    "affected": "<= 0.0.23",
+    "fixed": "0.0.24",
+    "shape": "Review the published notice"
   },
   {
     "id": "GHSA-xmp2-4vp4-q4ch",
