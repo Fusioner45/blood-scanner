@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
+    - cron: '17 0,6,9,12,15,18,21 * * *'
 
 permissions: {}
 
@@ -13,7 +14,7 @@ concurrency:
 
 jobs:
   fingerprint:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
+    if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '17 3 * * *') && github.ref == 'refs/heads/main' && github.repository == 'hashgraph-online/blood-scanner' && vars.RECORDED_SCAN == 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
