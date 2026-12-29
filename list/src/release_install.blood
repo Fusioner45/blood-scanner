@@ -156,7 +156,7 @@ priv fn check_install(r: PlannedTag, p: PackageChoice, binary: str, base: str, r
         ("checksum", if trial.checksum.is_empty() { Json.Null } else { text(trial.checksum) }), ("cli_flags", Json.List(trial.flags)),
         ("dependency_free", Json.Bool(trial.installed == "passed" && trial.dependency_free)),
         ("native", trial.native), ("dependencies", Json.List(trial.deps)), ("locked_sources", locked.clone()), ("license", text("NOASSERTION")),
-        ("blood_version", text(if trial.additional { other_version.clone() } else { "0.0.25" })), ("install", text(trial.installed)), ("install_failure", if trial.failure.is_empty() { Json.Null } else { text(trial.failure) }), ("check", text(trial.checked)), ("scan", text(gate)),
+        ("blood_version", text(if trial.additional { other_version.clone() } else { "0.0.26" })), ("install", text(trial.installed)), ("install_failure", if trial.failure.is_empty() { Json.Null } else { text(trial.failure) }), ("check", text(trial.checked)), ("scan", text(gate)),
         ("report_digest", digest), ("ruleset_digest", text(rules)), ("checked_at", text("${now_text()[..19]}Z"))
     ]))
 }
