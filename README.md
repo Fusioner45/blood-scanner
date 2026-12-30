@@ -191,7 +191,7 @@ Every rule is in [docs/rules.md](docs/rules.md), with its severity, its weight, 
 
 `blood-scanner verify DIR` runs only the package and dependency checks, and exits 1 when one fails.
 
-Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
+Blood code is split into code, comments and text before the rules run, so naming `std.Unsafe` in a comment is not a finding. Findings in test code are shown at low severity and cost no points. The checks that follow private files, environment values and downloads to where they go are different: they also ask for a review of test code, because `blood test` runs it. A file only counts as test code when it holds tests and no shipped file uses it; its name alone is not enough.
 
 Documentation can explain a finding. It never lowers its severity.
 
