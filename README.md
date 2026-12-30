@@ -124,7 +124,7 @@ The Action downloads a runtime wheel for the runner. For the extra skill and plu
 
 Guard receives command text as data. It runs locally with an empty environment and a separate working directory. The report gives its version and coverage. At most 200 literal commands are checked per project. Computed commands can be missed. Guard findings never change the score, gate or job outcome. Set `agent_check: off` to skip Guard.
 
-On your own computer, the scanner downloads and starts nothing. Its report names the commands for a separate Guard check.
+On your own computer, the scanner downloads and starts nothing. When a project has agent files, its report links the HOL Guard desktop app and names the commands for a separate check in a terminal.
 
 ### Send your result to HOL
 
