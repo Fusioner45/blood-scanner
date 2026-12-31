@@ -153,6 +153,27 @@ test "encoded text, environment files, conflicts and dbg" {
     assert hits(r, "DBG_LEFTOVER", .Low) == 1
 }
 
+test "a committed npmrc with a registry token is found" {
+    let r = scan([(".npmrc", "//registry.npmjs.org/:_authToken=npm_AbCdEfGhIjKlMnOpQrStUvWx\n")])?
+    assert hits(r, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+}
+
+test "credential files without credentials are not flagged" {
+    let plain = scan([(".npmrc", "registry=https://registry.npmjs.org/\nsave-exact=true\n")])?
+    assert hits(plain, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    let netrc = scan([("_netrc", "machine example.com\n")])?
+    assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    let gitc = scan([(".git-credentials", "https://github.com/\n")])?
+    assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+}
+
+test "netrc and git-credentials with credentials are found" {
+    let netrc = scan([(".netrc", "machine example.com\nlogin ada\npassword Qw3rTyV9Xm2Pz4Kd\n")])?
+    assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+    let gitc = scan([(".git-credentials", "https://ada:Qw3rTyV9Xm2Pz4Kd@example.com\n")])?
+    assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
+}
+
 test "dependencies, lock file and native grants" {
     let head = "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.28\"\n    deps: ["
     let floating = "${head}Dep { name: \"a\", source: .Git { url: \"https://github.com/a/a.git\" } }, Dep { name: \"b\", source: .Git { url: \"https://github.com/a/b.git\", branch: \"main\" }, allow_ffi: true }]\n}\n"
