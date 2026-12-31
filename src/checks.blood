@@ -252,7 +252,15 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             for line in text.lines() {
                 let start = try { line.find("://")? } catch { _ => continue }
                 let rest = line[start + 3..]
-                let end = try { rest.find("/")? } catch { _ => rest.len() }
+                // l'autorité s'arrête au premier `/`, `?` ou `#` : une query
+                // qui porte une adresse email n'est pas un userinfo
+                let end = rest.len()
+                let i: u64 = 0
+                while i < rest.len() {
+                    let c = rest.byte(i)
+                    if c == '/' || c == '?' || c == '#' { end = i; break }
+                    i += 1
+                }
                 let login = rest[..end]
                 let at = try { login.find("@")? } catch { _ => continue }
                 let colon = try { login.find(":")? } catch { _ => continue }
