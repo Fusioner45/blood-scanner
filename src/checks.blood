@@ -313,31 +313,26 @@ priv fn in_folder(path: str, folder: str, name: str) -> bool {
 }
 
 /// A registry login in a Docker config: one text in `auth`, a token in `identitytoken`,
-/// or a password next to the user name.
+/// or a password next to the user name. Each sits under its registry in `auths`.
+/// The file is read as JSON, so a name or value written with escapes counts as what it says.
 priv fn docker_holds_credential(text: str) -> bool {
-    for name in ["auth", "password", "identitytoken"] {
-        let parts = text.split("\"${name}\"")
-        for i in 1..parts.len() {
-            let value = json_string(parts[i])
-            if value is .Some(v) { if holds_credential(v) { return true } }
-        }
+    let doc = try { std.json.Value.parse(text)? } catch { _ => return false }
+    let .Some(auths) = doc.get_view("auths") else { return false }
+    match auths {
+        .Object { keys: _, values } => {
+            for i in 0..values.len() {
+                let entry = values[i]
+                for name in ["auth", "password", "identitytoken"] {
+                    if entry.get_view(name) is .Some(v) {
+                        if v.as_str() is .Some(s) { if holds_credential(s) { return true } }
+                    }
+                }
+            }
+        },
+        _ => {},
     }
     false
 }
-
-/// The quoted text that follows a name in JSON: spaces, a colon, spaces, then the text between quotes.
-priv fn json_string(after: str) -> Option<str> {
-    let i: u64 = 0
-    while i < after.len() && space(after.byte(i)) { i += 1 }
-    if i == after.len() || after.byte(i) != ':' { return .None }
-    i += 1
-    while i < after.len() && space(after.byte(i)) { i += 1 }
-    if i == after.len() || after.byte(i) != '"' { return .None }
-    let end = try { after.find_from("\"", i + 1)? } catch { _ => return .None }
-    .Some(after[i + 1..end].clone())
-}
-
-priv fn space(b: u8) -> bool { b == ' ' || b == 9 || b == 10 || b == 13 }
 
 /// What a finding calls the file: its name, with the folder when the name alone could be any file.
 priv fn credential_name(path: str) -> str {

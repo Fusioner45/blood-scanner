@@ -225,6 +225,11 @@ test "a docker config with a registry login is found" {
         (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"username\": \"ada\", \"password\": \"Qw3rTyV9Xm2Pz4Kd\"}}}"),
         // the first registry has no login, the second one has one
         (".docker/config.json", "{\"auths\": {\"a.example\": {\"auth\": \"\"}, \"b.example\": {\"auth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+        // the file is read as JSON: an escaped name is the name, a value may equal its name,
+        // and an escaped quote does not end a value
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"\\u0061uth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"password\": \"password\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"password\": \"pa\\\"sswordQw3r\"}}}"),
     ]
     for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
 }
@@ -240,6 +245,9 @@ test "a pypirc or a docker config without a credential is not flagged" {
         (".docker/config.json", "{\"auths\": {}, \"credsStore\": \"desktop\"}"),
         (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"\"}}}"),
         (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"{{ vault_secret_docker_auth }}\"}}}"),
+        // an escaped placeholder is still a placeholder, and a number or null is no text
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"auth\": \"\\u0024{DOCKER_AUTH}\"}}}"),
+        (".docker/config.json", "{\"auths\": {\"registry.test\": {\"auth\": null, \"password\": 123}}}"),
         ("config.json", "{\"auth\": \"required\", \"token_ttl\": 3600}"),
         ("docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"YWRhOlF3M3JUeVY5WG0yUHo0S2Q=\"}}}"),
     ]
