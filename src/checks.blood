@@ -268,6 +268,21 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             }
             false
         },
+        ".pypirc" => {
+            for line in text.lines() {
+                let row = line.trim()
+                if row.starts_with("#") || row.starts_with(";") { continue }
+                // A setting ends at the first `=` or `:`.
+                let eq = try { row.find("=")? } catch { _ => row.len() }
+                let colon = try { row.find(":")? } catch { _ => row.len() }
+                if eq == row.len() && colon == row.len() { continue }
+                let cut = if colon < eq { colon } else { eq }
+                if row[..cut].trim().lower() == "password" && holds_credential(row[cut + 1..].trim()) { return true }
+            }
+            false
+        },
+        // Only the one in the `.docker` folder. Elsewhere a `config.json` is any program's.
+        "config.json" => in_folder(path, ".docker", "config.json") && docker_holds_credential(text),
         _ => false,
     }
 }
@@ -290,10 +305,49 @@ priv fn holds_credential(value: str) -> bool {
     !bare.is_empty() && !is_placeholder(bare)
 }
 
+/// Whether the file is the one called `name` in a folder called `folder`, at the root or deeper.
+priv fn in_folder(path: str, folder: str, name: str) -> bool {
+    let tail = "$folder/$name"
+    if path == tail { return true }
+    path.ends_with(tail) && path.byte(path.len() - tail.len() - 1) == '/'
+}
+
+/// A registry login in a Docker config: one text in `auth`, a token in `identitytoken`,
+/// or a password next to the user name.
+priv fn docker_holds_credential(text: str) -> bool {
+    for name in ["auth", "password", "identitytoken"] {
+        let parts = text.split("\"${name}\"")
+        for i in 1..parts.len() {
+            let value = json_string(parts[i])
+            if value is .Some(v) { if holds_credential(v) { return true } }
+        }
+    }
+    false
+}
+
+/// The quoted text that follows a name in JSON: spaces, a colon, spaces, then the text between quotes.
+priv fn json_string(after: str) -> Option<str> {
+    let i: u64 = 0
+    while i < after.len() && space(after.byte(i)) { i += 1 }
+    if i == after.len() || after.byte(i) != ':' { return .None }
+    i += 1
+    while i < after.len() && space(after.byte(i)) { i += 1 }
+    if i == after.len() || after.byte(i) != '"' { return .None }
+    let end = try { after.find_from("\"", i + 1)? } catch { _ => return .None }
+    .Some(after[i + 1..end].clone())
+}
+
+priv fn space(b: u8) -> bool { b == ' ' || b == 9 || b == 10 || b == 13 }
+
+/// What a finding calls the file: its name, with the folder when the name alone could be any file.
+priv fn credential_name(path: str) -> str {
+    if in_folder(path, ".docker", "config.json") { ".docker/config.json" } else { base_name(path) }
+}
+
 priv fn check_files(snap: Snapshot, mut out: Ledger) {
     for f in snap.files {
         if is_env_file(f.path) { out.find("ENV_FILE_COMMITTED", f.path, 0, "env-file", "Environment file in the project.", "") }
-        if is_credential_file(f.path, f.text) { out.find("CREDENTIAL_FILE_COMMITTED", f.path, 0, base_name(f.path), "A credential file is in the project.", "") }
+        if is_credential_file(f.path, f.text) { out.find("CREDENTIAL_FILE_COMMITTED", f.path, 0, credential_name(f.path), "A credential file is in the project.", "") }
         if f.text.contains("<<<<<<< ") && f.text.contains("\n>>>>>>> ") {
             let row: u64 = 0
             for line in f.text.lines() {
