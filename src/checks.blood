@@ -269,15 +269,26 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             false
         },
         ".pypirc" => {
+            // A value can continue on the next lines when they are indented deeper than its name.
+            let continued = false
             for line in text.lines() {
                 let row = line.trim()
-                if row.starts_with("#") || row.starts_with(";") { continue }
+                if row.is_empty() || row.starts_with("#") || row.starts_with(";") { continue }
+                if continued && (line.starts_with(" ") || line.starts_with("\t")) {
+                    if holds_credential(row) { return true }
+                    continue
+                }
                 // A setting ends at the first `=` or `:`.
                 let eq = try { row.find("=")? } catch { _ => row.len() }
                 let colon = try { row.find(":")? } catch { _ => row.len() }
+                continued = false
                 if eq == row.len() && colon == row.len() { continue }
                 let cut = if colon < eq { colon } else { eq }
-                if row[..cut].trim().lower() == "password" && holds_credential(row[cut + 1..].trim()) { return true }
+                if row[..cut].trim().lower() != "password" { continue }
+                let value = row[cut + 1..].trim()
+                // Only a setting without a value here continues on the next lines.
+                continued = value.is_empty()
+                if holds_credential(value) { return true }
             }
             false
         },
