@@ -364,7 +364,7 @@ SERVICE_KEY=
 
 Severity: medium. Counts toward: Security behaviour (2 points). Precision: high.
 
-**Fix:** Remove the file, read the credential from the environment or a secret store at run time, and ignore the name in `.gitignore`.
+**Fix:** Revoke the credential and remove the file. Read a new one from the environment or a secret store at run time, and ignore the name in `.gitignore`.
 
 Dangerous:
 

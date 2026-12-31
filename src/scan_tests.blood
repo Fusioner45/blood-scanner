@@ -175,6 +175,9 @@ test "a credential file that only names a variable is not flagged" {
         (".netrc", "# password goes here\nmachine example.com login ada\n"),
         (".git-credentials", "https://ada@example.com/a:b\n"),
         ("docs/npmrc.md", "//registry.npmjs.org/:_authToken=Qw3rTyV9Xm2Pz4Kd\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken= # set in CI\n"),
+        (".netrc", "machine example.com login ada password  # password omitted\n"),
+        (".git-credentials", "https://example.com:443?email=ada@example.org\nhttps://example.com:443#ada@example.org\n"),
     ]
     for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0 }
 }
@@ -185,6 +188,9 @@ test "other ways to write a credential in these files are found" {
         (".npmrc", "email=ada@example.com\n//npm.internal/:_password=Qw3rTyV9Xm2Pz4Kd\n"),
         ("_netrc", "machine example.com login ada\tpassword\tQw3rTyV9Xm2Pz4Kd\n"),
         (".netrc", "machine example.com login ada password\nQw3rTyV9Xm2Pz4Kd\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes # example\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken=\"xkCVde8NgARdKqcfEDes\" ; dummy\n"),
+        (".netrc", "machine example.com login ada password #xkCVde8NgARdKqcfEDes\n"),
     ]
     for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
 }

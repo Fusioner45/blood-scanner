@@ -104,7 +104,7 @@ pub fn rule_table() -> Vec<Rule> {
             "Remove it, ignore `.env*`, and keep a `.env.example` with placeholders."),
         rule("CREDENTIAL_FILE_COMMITTED", .Medium, .Security, 2, "high", "Well-known credential file is committed",
             "Files like an `.npmrc` with a registry token, a `.netrc` or `.git-credentials` hold credentials for services outside the project, and stay in the history after removal.",
-            "Remove the file, read the credential from the environment or a secret store at run time, and ignore the name in `.gitignore`."),
+            "Revoke the credential and remove the file. Read a new one from the environment or a secret store at run time, and ignore the name in `.gitignore`."),
         rule("UNAUDITED_CRYPTO_DEP", .Medium, .Security, 3, "very-high", "Depends on cryptography nobody has audited",
             "Blood's own security policy says its cryptography and TLS packages have not been audited.",
             "Use audited software for anything that protects real data."),
