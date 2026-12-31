@@ -253,9 +253,13 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             for line in text.lines() {
                 let start = try { line.find("://")? } catch { _ => continue }
                 let rest = line[start + 3..]
+                // The part with the login ends at the first `/`, `?` or `#`.
                 let end = rest.len()
-                for mark in ["/", "?", "#"] {
-                    if (try rest.find(mark)) is .Ok(at) && at < end { end = at }
+                let i: u64 = 0
+                while i < rest.len() {
+                    let c = rest.byte(i)
+                    if c == '/' || c == '?' || c == '#' { end = i; break }
+                    i += 1
                 }
                 let login = rest[..end]
                 let at = try { login.find("@")? } catch { _ => continue }

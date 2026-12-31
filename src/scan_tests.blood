@@ -165,6 +165,9 @@ test "credential files without credentials are not flagged" {
     assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
     let gitc = scan([(".git-credentials", "https://github.com/\n")])?
     assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
+    // a query carrying an email is not userinfo
+    let query = scan([(".git-credentials", "https://host.test:443?email=ada@example.org\n")])?
+    assert hits(query, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
 }
 
 test "a credential file that only names a variable is not flagged" {
