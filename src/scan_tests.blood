@@ -167,6 +167,28 @@ test "credential files without credentials are not flagged" {
     assert hits(gitc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0
 }
 
+test "a credential file that only names a variable is not flagged" {
+    let cases: Vec<(str, str)> = [
+        (".npmrc", r"//registry.npmjs.org/:_authToken=${NPM_TOKEN}"),
+        (".npmrc", "# //registry.npmjs.org/:_authToken=Qw3rTyV9Xm2Pz4Kd\n//registry.npmjs.org/:_authToken=\n"),
+        (".netrc", "machine example.com\nlogin ada\npassword <your password>\n"),
+        (".netrc", "# password goes here\nmachine example.com login ada\n"),
+        (".git-credentials", "https://ada@example.com/a:b\n"),
+        ("docs/npmrc.md", "//registry.npmjs.org/:_authToken=Qw3rTyV9Xm2Pz4Kd\n"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 0 }
+}
+
+test "other ways to write a credential in these files are found" {
+    let cases: Vec<(str, str)> = [
+        ("sub/.npmrc", "//registry.npmjs.org/:_auth = \"Qw3rTyV9Xm2Pz4Kd\"\n"),
+        (".npmrc", "email=ada@example.com\n//npm.internal/:_password=Qw3rTyV9Xm2Pz4Kd\n"),
+        ("_netrc", "machine example.com login ada\tpassword\tQw3rTyV9Xm2Pz4Kd\n"),
+        (".netrc", "machine example.com login ada password\nQw3rTyV9Xm2Pz4Kd\n"),
+    ]
+    for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
+}
+
 test "netrc and git-credentials with credentials are found" {
     let netrc = scan([(".netrc", "machine example.com\nlogin ada\npassword Qw3rTyV9Xm2Pz4Kd\n")])?
     assert hits(netrc, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1

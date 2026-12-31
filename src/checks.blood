@@ -221,16 +221,52 @@ priv fn is_env_file(path: str) -> bool {
     true
 }
 
-/// Well-known credential files. The name alone is not enough: an `.npmrc`
-/// without a token is plain registry configuration, so each name also has to
-/// hold the text that makes it a credential.
+/// Files that other programs read credentials from. Such a file can also hold only settings, or
+/// name a variable that holds the credential, so its value is looked at too.
 priv fn is_credential_file(path: str, text: str) -> bool {
-    let name = base_name(path)
-    let low = text.lower()
-    if name == ".npmrc" { return low.contains("_authtoken") }
-    if name == ".netrc" || name == "_netrc" { return low.contains("password") }
-    if name == ".git-credentials" { return low.contains("://") && low.contains("@") }
-    false
+    match base_name(path) {
+        ".npmrc" => {
+            for line in text.lines() {
+                let row = line.trim()
+                if row.starts_with("#") || row.starts_with(";") { continue }
+                let eq = try { row.find("=")? } catch { _ => continue }
+                let key = row[..eq].trim().lower()
+                let value = row[eq + 1..].trim()
+                if (key.ends_with("_authtoken") || key.ends_with("_auth") || key.ends_with("_password")) && holds_credential(value) { return true }
+            }
+            false
+        },
+        ".netrc" | "_netrc" => {
+            let next = false
+            for line in text.lines() {
+                if line.trim().starts_with("#") { continue }
+                for word in line.replace("\t", " ").split(" ") {
+                    if word.trim().is_empty() { continue }
+                    if next && holds_credential(word) { return true }
+                    next = !next && word.trim() == "password"
+                }
+            }
+            false
+        },
+        ".git-credentials" => {
+            for line in text.lines() {
+                let start = try { line.find("://")? } catch { _ => continue }
+                let rest = line[start + 3..]
+                let end = try { rest.find("/")? } catch { _ => rest.len() }
+                let login = rest[..end]
+                let at = try { login.find("@")? } catch { _ => continue }
+                let colon = try { login.find(":")? } catch { _ => continue }
+                if colon < at && holds_credential(login[colon + 1..at]) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+priv fn holds_credential(value: str) -> bool {
+    let bare = value.trim().replace("\"", "").replace("'", "")
+    !bare.is_empty() && !is_placeholder(bare)
 }
 
 priv fn check_files(snap: Snapshot, mut out: Ledger) {
