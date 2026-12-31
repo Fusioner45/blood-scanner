@@ -44,7 +44,7 @@ priv fn missed_entry(id: str, reason: str) -> Json {
     Json.Object([("id", text(id)), ("reason", text(reason))])
 }
 
-priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str, file: str, runtime: Runtime) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
+priv fn recorded_result(entry: RecordedEntry, dir: str, mut tree: Tree, scanner: str, tool: str, file: str, runtime: Runtime) -> Json needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Unread } {
     let at = entry.at
     let path = if at.path.is_empty() { "package.blood" } else { "${at.path}/package.blood" }
     let mode = alone("git", ["-C", dir.clone(), "ls-tree", at.commit.clone(), "--", path.clone()], CLONE_LIMIT_NS, [0]) ?? ""
@@ -55,8 +55,9 @@ priv fn recorded_result(entry: RecordedEntry, dir: str, scanner: str, tool: str,
     if !binds_report(doc, entry.repository, at.commit, at.path) { return missed_entry(entry.id, "identity-mismatch") }
     let record = try { read_record(doc, at.commit)? } catch { _ => return missed_entry(entry.id, "not-scanned") }
     let native = record.failed.contains("NATIVE_BINARY_COMMITTED") && (record.failed.contains("FFI_SELF") || record.failed.contains("FFI_DEP"))
+    let locked = recorded_locks(mut tree, entry.repository, at.commit, at.path)
     Json.Object([
-        ("locked", recorded_locks(dir, at, path)),
+        ("locked", Json.List(locked.rows)), ("gap", locked.gap),
         ("behaviorOnly", Json.Bool(record.gate == "review" && record.counts[1] == 0 && !native)),
         ("guard", assess_folder(runtime, if at.path.is_empty() { dir.clone() } else { "$dir/${at.path}" })),
         ("behaviors", observations(doc)?),
@@ -85,6 +86,7 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
     let previous = ""
     let dir = ""
     let ready = false
+    let tree = Tree { dir: "", files: [], members: Map.new() }
     // Reserve space for one explicit failure per remaining id and the envelope.
     // One oversized project must not make the entire run unreportable.
     let remaining = MAX_BODY_BYTES - 256 - 128 * plan.entries.len()
@@ -93,10 +95,13 @@ pub fn recorded_scan(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, st
         let key = "${entry.repository}@${entry.at.commit}"
         if key != previous {
             dir = "$work/revision-${rows.len()}"
-            ready = checkout_revision(entry.repository, entry.at.commit, dir)
+            ready = false
+            if checkout_revision(entry.repository, entry.at.commit, dir) {
+                if read_tree(dir, entry.at.commit) is .Some(found) { tree = found; ready = true }
+            }
             previous = key
         }
-        let result = if ready { recorded_result(entry, dir, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
+        let result = if ready { recorded_result(entry, dir, mut tree, scanner, tool, "$work/report.json", runtime)? } else { missed_entry(entry.id, "not-cloned") }
         let size = render(result).len() + 1
         if size > remaining + 128 {
             result = missed_entry(entry.id, "too-large")
