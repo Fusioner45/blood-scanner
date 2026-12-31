@@ -371,7 +371,7 @@ Dangerous:
 `.npmrc`:
 
 ```text
-//registry.npmjs.org/:_authToken=npm_AbCdEfGhIjKlMnOpQrStUvWx
+//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes
 ```
 
 Safe:

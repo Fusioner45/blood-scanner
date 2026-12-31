@@ -154,7 +154,7 @@ test "encoded text, environment files, conflicts and dbg" {
 }
 
 test "a committed npmrc with a registry token is found" {
-    let r = scan([(".npmrc", "//registry.npmjs.org/:_authToken=npm_AbCdEfGhIjKlMnOpQrStUvWx\n")])?
+    let r = scan([(".npmrc", "//registry.npmjs.org/:_authToken=xkCVde8NgARdKqcfEDes\n")])?
     assert hits(r, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1
 }
 
