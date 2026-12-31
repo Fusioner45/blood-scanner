@@ -215,6 +215,9 @@ test "a pypirc with a password is found" {
         // a value continues on the next lines when they are indented deeper than its setting
         (".pypirc", "[pypi]\nusername = ada\npassword =\n    Qw3rTyV9Xm2Pz4Kd\n"),
         (".pypirc", "[pypi]\n    password =\n        Qw3rTyV9Xm2Pz4Kd\n"),
+        // the first setting of a section is one, however indented
+        (".pypirc", "[pypi]\n    password = Qw3rTyV9Xm2Pz4Kd\n"),
+        (".pypirc", "[pypi]\nnotes =\n    see admin\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
     ]
     for c in cases { assert hits(scan([(c.0.clone(), c.1.clone())])?, "CREDENTIAL_FILE_COMMITTED", .Medium) == 1 }
 }
@@ -248,6 +251,8 @@ test "a pypirc or a docker config without a credential is not flagged" {
         (".pypirc", "[pypi]\npassword =\n    <your password>\n"),
         // a setting indented like the password one is its own setting, not its value
         (".pypirc", "[pypi]\n    password =\n    username = ada\n"),
+        // a line indented under another setting belongs to that setting
+        (".pypirc", "[pypi]\nnotes =\n    password = managed by keyring\n"),
         ("docs/pypirc.md", "[pypi]\npassword = Qw3rTyV9Xm2Pz4Kd\n"),
         (".docker/config.json", "{\"auths\": {}, \"credsStore\": \"desktop\"}"),
         (".docker/config.json", "{\"auths\": {\"https://index.docker.io/v1/\": {\"auth\": \"\"}}}"),

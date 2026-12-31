@@ -269,29 +269,39 @@ priv fn is_credential_file(path: str, text: str) -> bool {
             false
         },
         ".pypirc" => {
-            // A value can continue on the next lines when they are indented deeper than its setting.
-            let depth: u64 = 0
-            let continued = false
+            // A setting's value continues on the lines indented deeper than the setting, until
+            // the next setting or section. configparser reads the file that way.
+            let depth: Option<u64> = .None
+            // Whether the setting being read is `password`, with nothing after its `=`.
+            let password = false
             for line in text.lines() {
                 let row = line.trim()
                 if row.is_empty() || row.starts_with("#") || row.starts_with(";") { continue }
-                let at = indent_of(line)
-                if continued && at > depth {
-                    if holds_credential(row) { return true }
+                let at = skip_blank(line, 0)
+                if depth is .Some(level) && at > level {
+                    if password && holds_credential(row) { return true }
+                    continue
+                }
+                password = false
+                // A section starts again: its first setting is one, however indented.
+                if row.starts_with("[") {
+                    depth = .None
                     continue
                 }
                 // A setting ends at the first `=` or `:`.
                 let eq = try { row.find("=")? } catch { _ => row.len() }
                 let colon = try { row.find(":")? } catch { _ => row.len() }
-                continued = false
-                if eq == row.len() && colon == row.len() { continue }
+                if eq == row.len() && colon == row.len() {
+                    depth = .None
+                    continue
+                }
                 let cut = if colon < eq { colon } else { eq }
-                if row[..cut].trim().lower() != "password" { continue }
                 let value = row[cut + 1..].trim()
-                // Only a setting without a value here continues on the next lines.
-                continued = value.is_empty()
-                depth = at
+                depth = .Some(at)
+                if row[..cut].trim().lower() != "password" { continue }
                 if holds_credential(value) { return true }
+                // Its value may continue on the next lines.
+                password = true
             }
             false
         },
@@ -324,13 +334,6 @@ priv fn in_folder(path: str, folder: str, name: str) -> bool {
     let tail = "$folder/$name"
     if path == tail { return true }
     path.ends_with(tail) && path.byte(path.len() - tail.len() - 1) == '/'
-}
-
-/// How many spaces and tabs a line starts with.
-priv fn indent_of(line: str) -> u64 {
-    let i: u64 = 0
-    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == 9) { i += 1 }
-    i
 }
 
 /// A registry login in a Docker config: one text in `auth`, a token in `identitytoken`,
